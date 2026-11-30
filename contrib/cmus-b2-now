@@ -193,16 +193,21 @@ def hook(args):
     try:
         with open(STATE) as f:
             prev_pid, prev_status, prev_file = f.read().rstrip("\n").split(" ", 2)
+        # when cmus paused or stopped
+        prev_time = os.path.getmtime(STATE) * 1000
     except (FileNotFoundError, ValueError):
         prev_pid = prev_status = prev_file = ""
+        prev_time = 0
     q = query()
     file = q.get("file", "")
     with open(STATE, "w") as f:
         f.write(f"{pid} {status} {file}\n")
     # Play on the track cmus stood paused on, not a newly chosen one: the phone's queue, when it played later, goes on.
+    # Only a file written after the pause: an older one is what the phone played before, still there when this
+    # track was not written (not in the catalog) or an upload of the phone landed late.
     if status == "playing" and prev_pid == pid and prev_status in ("paused", "stopped") and prev_file == file:
         h = fetch()
-        if h and h.get("device") != DEVICE and resume(h, skip_finished=True) == 0:
+        if h and h.get("device") != DEVICE and h["time"] > prev_time and resume(h, skip_finished=True) == 0:
             return
     if status == "playing" or (prev_pid == pid and prev_status == "playing"):
         key = key_of(file, (q.get("set bucket_dir"), q.get("set download_dir")))
