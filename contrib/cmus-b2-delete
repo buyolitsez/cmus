@@ -32,7 +32,7 @@ def rclone(*args, **kw):
 
 
 def done(msg, code=0):
-    input(f"{msg} Enter closes the window.")
+    input(f"{msg} Press Enter.")
     sys.exit(code)
 
 

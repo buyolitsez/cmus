@@ -157,6 +157,11 @@ about before the download starts.
 `python-ytmusicapi`, `python-mutagen`, `yt-dlp` and `mpv` to listen first. Its tracks are the best stream YouTube gives without Premium (Opus
 about 130 kbit/s), kept as is, tagged from the album, with `cover.jpg`; no lossless.
 
+Bucket folders: `:bind common 0 shell footclient -N <repo>/contrib/cmus-b2-folders` opens a window with the bucket's
+folders and files as a tree, built from the catalog and open at the playing album: arrows open and close folders, `p`
+plays a folder (or a file and the rest of its folder) in cmus, `s` stops, Space marks, and `X` deletes the marked files
+or the folder under the cursor as `X` in cmus does, then drops them from the tree.
+
 Tagging with MusicBrainz Picard: `:bind common K run footclient -N <repo>/contrib/cmus-b2-tag` opens the selected
 track, album or artist in a Picard window of its own. The files are tagged at their path in `~/Music`, copied there from
 the bucket first if needed; once Picard is closed the changed files are uploaded, the catalog republished and the cmus
