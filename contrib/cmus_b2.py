@@ -188,6 +188,16 @@ class Node:
         return [self] if self.index is not None else [f for c in self.children.values() for f in c.files()]
 
 
+def prune(node, gone):
+    """Drops the files in gone from the tree under node, and the folders left empty."""
+    for name, c in list(node.children.items()):
+        if c.index is None:
+            prune(c, gone)
+        if c.index in gone or c.index is None and not c.children:
+            del node.children[name]
+    node.size = sum(c.size for c in node.children.values())
+
+
 def pick(scr, title, files, fmt=size, ordered=False, play=None, at=None, enter="download marked", unit="files", keys=None,
          kind=None):
     """Tree of folders and files: arrows move and open folders, Space marks.
@@ -195,7 +205,8 @@ def pick(scr, title, files, fmt=size, ordered=False, play=None, at=None, enter="
     the order of files instead of sorting by name. play(indices) plays files (a folder, or a file and
     the ones after it in its folder), play([]) stops; it returns what to show in the title. at is a path in the
     tree to open and start on; enter names what Enter does and unit what the leaves are. keys maps more keys
-    to (label, run): run(indices) gets the marked files, or the ones under the cursor, outside curses. kind(name) gives
+    to (label, run): run(indices) gets the marked files, or the ones under the cursor, outside curses, and may
+    return the indices of files that are gone, to drop from the tree. kind(name) gives
     a top folder's kind, such as its format, or None: f then cycles through showing only the folders of one kind."""
     root = Node("")
     for i, path, n in files:
@@ -306,7 +317,9 @@ def pick(scr, title, files, fmt=size, ordered=False, play=None, at=None, enter="
         elif keys and k in keys and node:
             curses.def_prog_mode()
             curses.endwin()
-            keys[k][1]([f.index for f in marked] or [f.index for f in node.files()])
+            gone = keys[k][1]([f.index for f in marked] or [f.index for f in node.files()])
+            if gone:
+                prune(root, set(gone))
             curses.reset_prog_mode()
             scr.clear()
         elif k in ("\n", "\r", curses.KEY_ENTER):

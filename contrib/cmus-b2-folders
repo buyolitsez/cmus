@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""The bucket's folders as a tree, open at the playing album.
+In cmus: ":bind common 0 shell footclient -N <repo>/contrib/cmus-b2-folders".
+Arrows open and close folders, p plays a folder (or a file and the rest of its
+folder) in cmus, s stops, X deletes the marked files or the folder under the cursor as
+X in cmus does (contrib/cmus-b2-delete, which asks first), and the tree drops
+what was deleted. The tree comes from the catalog cmus-b2 keeps, not from the
+bucket's listing, so it opens at once.
+"""
+import curses
+import gzip
+import json
+import os
+import subprocess
+
+from cmus_b2 import OUT, cmus, key_of, option, pick, query
+
+
+def catalog():
+    """Bucket path -> (size, CUE track numbers) for every file of the catalog, in its order."""
+    files = {}
+    with gzip.open(os.path.join(OUT, "catalog.json.gz"), "rt", encoding="utf-8") as f:
+        for al in json.load(f)["albums"]:
+            for t in al["tracks"]:
+                _, cue = files.setdefault(t["path"], (t.get("size", 0), []))
+                if "start" in t and "track" in t:
+                    cue.append(t["track"])
+    return files
+
+
+def main():
+    bucket = option("bucket_dir")
+    if not bucket:
+        input("Set bucket_dir in cmus. Enter closes the window.")
+        return
+    files = catalog()
+    paths = list(files)
+
+    def cmus_files(ps):
+        """As cmus-b2 adds them to the library: a CUE image as its tracks."""
+        for p in ps:
+            if not files[p][1]:
+                yield os.path.join(bucket, p)
+                continue
+            d = os.path.join(bucket, os.path.dirname(p))
+            cues = sorted(n for n in os.listdir(d) if n.lower().endswith(".cue"))
+            if cues:
+                yield from (f"cue://{d}/{cues[0]}/{n}" for n in files[p][1])
+
+    def play(indices):
+        if not indices:
+            cmus("-s")
+            return ""
+        tracks = list(cmus_files(paths[i] for i in indices))
+        if not tracks:
+            return ""
+        cmus("-C", f"player-play {tracks[0]}")
+        cmus("-c", "-q")
+        if tracks[1:]:
+            cmus("-q", *tracks[1:])
+        return "playing " + os.path.basename(paths[indices[0]])
+
+    def delete(indices):
+        here = os.path.dirname(os.path.realpath(__file__))
+        subprocess.run([os.path.join(here, "cmus-b2-delete"), *(os.path.join(bucket, paths[i]) for i in indices)])
+        left = catalog()  # cmus-b2-delete writes the catalog it published
+        return [i for i in indices if paths[i] not in left]
+
+    playing = query().get("file", "")
+    key = key_of(playing[len("cue://"):].rsplit("/", 1)[0] if playing.startswith("cue://") else playing,
+                 [bucket, option("download_dir")])
+    at = (key[0] if isinstance(key, tuple) else os.path.dirname(key)) if key else None
+    curses.wrapper(pick, "Bucket", [(i, p, files[p][0]) for i, p in enumerate(paths)],
+                   play=play, at=at, enter="close", keys={"X": ("delete", delete)})
+
+
+if __name__ == "__main__":
+    main()
