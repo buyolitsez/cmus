@@ -57,10 +57,17 @@ built_file = os.path.join(out, "library-catalog")
 catalog_stamp = str(stamp(os.path.join(out, "catalog.json.gz")))
 try:
     with open(built_file) as f:
-        built = f.read()
+        built, built_pid = (f.read().splitlines() + ["", ""])[:2]
+    built_mtime = os.path.getmtime(built_file)
 except FileNotFoundError:
-    built = None
-if a.likes and catalog_stamp != built:
+    built = built_pid = built_mtime = None
+cmus_pids = subprocess.run(["pgrep", "-x", "cmus"], capture_output=True, text=True).stdout.split()
+# A cmus that started after the last load with a library saved before it (it crashed or was not running then)
+# misses what that load added, so it is loaded again.
+lib_pl = os.path.join(os.environ.get("CMUS_HOME") or os.path.expanduser("~/.config/cmus"), "lib.pl")
+stale = cmus_pids and built_pid not in cmus_pids and os.path.exists(lib_pl) and built_mtime \
+    and os.path.getmtime(lib_pl) < built_mtime
+if a.likes and (catalog_stamp != built or stale):
     a.likes = False
     if not os.path.isdir(mount) or not os.listdir(mount):
         sys.exit(f"{mount} is not mounted: systemctl --user start rclone-b2music")
@@ -200,4 +207,4 @@ if cmus_running:
     subprocess.run(["cmus-remote", "-C", f"set lastfm_loved_file={likes_file}"], check=True)
     subprocess.run(["cmus-remote", "-C", f"set album_ratings_file={ratings_file}"], check=True)
 with open(built_file, "w") as f:
-    f.write(catalog_stamp)
+    f.write(catalog_stamp + "\n" + (cmus_pids[0] if cmus_running and cmus_pids else "") + "\n")
