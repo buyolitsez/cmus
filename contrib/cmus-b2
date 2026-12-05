@@ -173,6 +173,10 @@ ratings_changed = write(ratings_file, b"".join(
     f"{clean(al['artist'])}\0{clean(al['title'])}\0{int(ratings[al['id']]['rating'] + 0.5)}\0".encode()
     for al in catalog["albums"] if al["id"] in ratings))
 cmus_running = subprocess.run(["cmus-remote", "-Q"], capture_output=True).returncode == 0
+# cmus started and has not played yet: the watcher of cmus-b2-now hears Play on Mac / Arch from the phone (it keeps to one)
+if cmus_running and b"status playing" not in subprocess.run(["cmus-remote", "-Q"], capture_output=True).stdout:
+    subprocess.Popen([os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "cmus-b2-now"), "--watch"], start_new_session=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 if a.likes:
     if likes_changed and cmus_running:
         subprocess.run(["cmus-remote", "-C", f"set lastfm_loved_file={likes_file}"], check=True)
