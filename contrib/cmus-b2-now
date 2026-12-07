@@ -15,9 +15,9 @@ A track heard for half its length or 4 minutes goes into state/history.tsv, mark
 from where it stopped, and puts the rest of that queue into the cmus play queue:
 ":bind common R shell cmus-b2-now --resume".
 
-Like Spotify Connect: "cmus-b2-now --to-phone" pauses cmus and has the phone play on from there once
-the app is open (":bind common W shell cmus-b2-now --to-phone"), and Play on Mac / Arch on the phone
-has this watcher play on here what the phone played.
+Like Spotify Connect: "cmus-b2-now --to-phone" has the phone play on from there once the app is open
+(":bind common W shell cmus-b2-now --to-phone"), and Play on Mac / Arch on the phone has this watcher play
+on here what the phone played. The one that played before stops once the other plays, so nothing goes quiet.
 """
 import fcntl
 import json
@@ -39,8 +39,12 @@ PENDING = os.path.join(OUT, "history-pending.tsv")
 SHARED = os.path.join(OUT, "now-playing-shared.json")
 # the files a resume put into the cmus play queue
 RESUMED = os.path.join(OUT, "now-playing-resumed.json")
-# there while --to-phone pauses cmus: the pause written then asks the phone to play
+# there while --to-phone writes: asks the phone to play on
 TO_PHONE = os.path.join(OUT, "now-playing-to-phone")
+# the device cmus took the queue over from on its ask: the play written then has it stop
+FROM = os.path.join(OUT, "now-playing-from")
+# there while the watcher pauses cmus for the device that took over: that pause is not written over its play
+QUIET = os.path.join(OUT, "now-playing-quiet")
 QUEUE_MAX, PAST_MAX = 200, 100  # as in the app
 DEVICE = "mac" if sys.platform == "darwin" else "arch"
 
@@ -125,7 +129,7 @@ def upcoming(tid, roots, tracks):
     return [ids[k] for k in (key_of(f, roots) for f in play_queue()) if k in ids] + album_rest(tracks, tid)
 
 
-def write(past, queue, position, playing, to=None):
+def write(past, queue, position, playing, to=None, frm=None):
     tid = queue[0]
     queue = queue[:QUEUE_MAX]
     save_shared(past + queue)
@@ -133,6 +137,8 @@ def write(past, queue, position, playing, to=None):
             "time": int(time.time() * 1000), "device": DEVICE}
     if to:
         data["to"] = to
+    if frm:
+        data["from"] = frm
     subprocess.run(["rclone", "rcat", REMOTE], input=json.dumps(data, indent=1, ensure_ascii=False).encode(), check=True)
     # the bucket keeps every version: only the newest one is worth keeping
     d, name = REMOTE.rsplit("/", 1)
@@ -187,9 +193,20 @@ def upload_history():
         os.remove(PENDING)
 
 
+def take(path):
+    """The text of a marker file, which goes."""
+    try:
+        with open(path) as f:
+            text = f.read()
+        os.remove(path)
+        return text
+    except FileNotFoundError:
+        return None
+
+
 def hook(args):
     """status_display_program: on play of the paused track go on with what the phone played later,
-    write on play and on pause or stop after playing, else tell about the phone."""
+    write on play and on pause or stop after playing; the watcher tells about the phone."""
     status = args[args.index("status") + 1] if "status" in args else ""
     os.makedirs(OUT, exist_ok=True)
     # one status change at a time, so the uploads land in order
@@ -208,9 +225,9 @@ def hook(args):
         prev_time = 0
     q = query()
     file = q.get("file", "")
-    to_phone = os.path.exists(TO_PHONE)
-    if to_phone:
-        os.remove(TO_PHONE)
+    to_phone = take(TO_PHONE) is not None
+    frm = take(FROM) if status == "playing" else None
+    quiet = take(QUIET) is not None and status != "playing"
     with open(STATE, "w") as f:
         f.write(f"{pid} {status} {file}\n")
     # Play on the track cmus stood paused on, not a newly chosen one: the phone's queue, when it played later, goes on.
@@ -226,16 +243,15 @@ def hook(args):
         tracks = list(catalog_tracks()) if key else []
         tid, t = next(((tid, t) for tid, k, t, _ in tracks if k == key), (None, None))
         listen(tid, t and t["duration"], status == "playing")
-        if tid:
+        if tid and not quiet:
             if status == "playing":
                 leave_resumed(tid, file)
             roots = (q.get("set bucket_dir"), q.get("set download_dir"))
             write(played(tid, tracks), [tid] + upcoming(tid, roots, tracks), float(q.get("position", 0)), status == "playing",
-                  "phone" if to_phone and status != "playing" else None)
-    if status in ("paused", "stopped"):
-        # the status line shows what the phone plays until cmus plays again
-        subprocess.Popen([sys.argv[0], "--watch"], start_new_session=True, stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                  "phone" if to_phone else None, frm)
+    # while cmus does not play, the status line shows what the phone plays; while it plays, the phone may take over
+    subprocess.Popen([sys.argv[0], "--watch"], start_new_session=True, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def remote_at(h, tracks):
@@ -256,16 +272,25 @@ def remote_at(h, tracks):
 
 
 def watch():
-    """While cmus does not play: what the phone plays, in the status line. The position moves on in cmus
-    itself; the file is read again as the track ends there, and every 5 s for a pause, a skip or a queue sent here."""
+    """While cmus runs. Not playing: what the phone plays, in the status line. The position moves on in cmus
+    itself; the file is read again as the track ends there, and every 5 s for a pause, a skip or a queue sent here.
+    Playing: every 2 s, for the phone playing on from here, which pauses cmus."""
     lock = open(os.path.join(OUT, "now-playing-watch.lock"), "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         return 0  # one watcher is enough
     tracks, catalog_mtime, shown, sent = {}, None, None, None
-    while query().get("status") in ("paused", "stopped"):
+    while (status := query().get("status")):
         h = fetch()
+        if status == "playing":
+            # played on from here since cmus started playing: the phone plays now
+            if h and h.get("from") == DEVICE and h.get("playing") and h["device"] != DEVICE and h["time"] > os.path.getmtime(STATE) * 1000:
+                open(QUIET, "w").close()
+                cmus("-C", "player-pause")
+            shown = None
+            time.sleep(2)
+            continue
         line, key = None, None
         # nothing new for an hour: the phone is not about to play
         wait = 5 if h and time.time() * 1000 - h["time"] < 3600_000 else 60
@@ -273,7 +298,11 @@ def watch():
         if h and h.get("to") == DEVICE and h["time"] != sent and time.time() * 1000 - h["time"] < 600_000:
             sent = h["time"]
             if resume(h) == 0:
-                break
+                # written again from the spot it went to, so the phone stops
+                with open(FROM, "w") as f:
+                    f.write(h["device"])
+                hook(["status", "playing"])
+                continue
         if h and h.get("device") != DEVICE:
             mtime = os.path.getmtime(os.path.join(OUT, "catalog.json.gz"))
             if mtime != catalog_mtime:
@@ -292,17 +321,16 @@ def watch():
             cmus("-C", f"remote-now {line}" if line else "remote-now")
             shown = key
         time.sleep(wait)
-    cmus("-C", "remote-now")
     return 0
 
 
 def to_phone():
-    """Pauses cmus; the hook writes that pause for the phone to play on from."""
+    """Asks the phone to play on from here; cmus plays until it does, so nothing goes quiet in between."""
     if query().get("status") != "playing":
         cmus("-C", "echo Nothing plays here")
         return 1
     open(TO_PHONE, "w").close()
-    cmus("-C", "player-pause")
+    hook(["status", "playing"])
     cmus("-C", "echo Continues on the phone once the app is open")
     return 0
 
@@ -365,7 +393,13 @@ if __name__ == "__main__":
             sys.exit(watch())
         if sys.argv[1:2] == ["--to-phone"]:
             sys.exit(to_phone())
-        sys.exit(resume(fetch()) if sys.argv[1:2] == ["--resume"] else hook(sys.argv[1:]))
+        if sys.argv[1:2] == ["--resume"]:
+            if resume(fetch()):
+                sys.exit(1)
+            # the play cmus told the hook of came before the seek
+            hook(["status", "playing"])
+            sys.exit()
+        hook(sys.argv[1:])
     except Exception as e:
         cmus("-C", f"echo cmus-b2-now failed: {e}")
         sys.exit(1)

@@ -132,9 +132,11 @@ track cmus stands paused on goes on with the phone's queue and position instead;
 takes the phone's queue over at once. Tracks heard there for half their length or 4 minutes go into
 `state/history.tsv` with `mac` or `arch` after the track id, next to the phone's plays marked `phone`.
 
-Like Spotify Connect: `:bind common W shell <repo>/contrib/cmus-b2-now --to-phone` pauses cmus and the phone plays on
-from there once the app is open; Play on Mac / Arch in the app's Now Playing menu has a paused or stopped cmus there
-play on from the phone's spot (`cmus-b2-now --watch`, started on pause and by `cmus-b2 --likes`, reads the file every 5 s).
+Like Spotify Connect: `:bind common W shell <repo>/contrib/cmus-b2-now --to-phone` has the phone play on from there
+once the app is open, and cmus plays until it does; Play on Mac / Arch in the app's Now Playing menu has cmus there
+play on from the phone's spot, and the phone plays until cmus does. Play on the phone while it shows cmus playing
+pauses cmus once the phone plays (`cmus-b2-now --watch`, started by the hook and by `cmus-b2 --likes`, reads the file
+every 2 s while cmus plays and every 5 s while it does not).
 
 Assistant: `:bind common O shell footclient -N <repo>/contrib/cmus-b2-ask` opens a chat with Claude, the same assistant
 as in the app (b2-player's `core/`): it finds and plays music in this cmus, answers about listening history and changes
