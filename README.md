@@ -171,8 +171,9 @@ or the folder under the cursor as `X` in cmus does, then drops them from the tre
 Tagging with MusicBrainz Picard: `:bind common K run footclient -N <repo>/contrib/cmus-b2-tag --pick` opens a window
 with the bucket's folders as a tree, open at the selected track, album or artist with its files marked: Space marks
 more files and folders or unmarks them, Enter opens the marked files in a Picard window of its own. Without a selection
-the playing track is marked. A CUE image is tagged as one file: the catalog takes only its year, genre and cover, the
-rest comes from the .cue. The files are tagged at their path in `~/Music`, copied there from
+the playing track is marked. Picard sees a CUE image as one file, so a marked image is first cut into FLAC tracks
+tagged from the catalog and the .cue (asks y/N): they replace the image and its .cue in the bucket, and the likes,
+playlists and history of its tracks move to them through `cmus-b2-rename`. The files are tagged at their path in `~/Music`, copied there from
 the bucket first if needed; once Picard is closed the changed files are uploaded, the catalog republished and the cmus
 library refreshed, and the copies made only for tagging removed. Keep renaming and moving files off in Picard's options.
 `cmus-b2-add` also offers Picard before it uploads the new albums (a torrent's tagged files are

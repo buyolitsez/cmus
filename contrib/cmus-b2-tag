@@ -9,8 +9,9 @@ from the bucket first. Picard opens them in a window of its own: save the tags
 there and close it. Then the changed files are uploaded with
 sync-music.sh, the catalog is republished (without new light copies) and the
 cmus library refreshed; the copies made only for tagging are removed.
-CUE images are left out, but --pick offers them: Picard tags an image as one file, and the catalog takes only
-the year, genre and cover from it (the titles, artists and album come from the .cue). Keep renaming and moving
+CUE images are left out. --pick offers them, and as Picard tags an image as one file, it first cuts a marked image
+into FLAC tracks tagged from the catalog (asking y/N): they replace the image and its .cue in the bucket, and
+cmus-b2-rename moves the likes, playlists and history of the image's tracks to them. Keep renaming and moving
 files off in Picard's options: the bucket knows the files by their paths, so
 nothing is uploaded when Picard renamed a file.
 With --edits FILE.json (a list of {"path": bucket path, "tag": easy tag name, "value": ...}) the tags are
@@ -21,6 +22,7 @@ import curses
 import gzip
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -28,7 +30,7 @@ import tempfile
 
 import mutagen
 
-from cmus_b2 import OUT, REMOTE, key_of, option, pick, picard, query
+from cmus_b2 import OUT, REMOTE, key_of, option, pick, picard, query, trash
 
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument("files", nargs="*", help="files of the selected tracks, as cmus passes them")
@@ -61,18 +63,74 @@ def stamps(dirs):
     return out
 
 
+def split(images):
+    """Cuts CUE images (bucket path -> their catalog tracks) into FLAC files in the music folder, tagged from the
+    catalog; uploads them in place of the image and its .cue, republishes the catalog and moves the ids of the
+    image's tracks (image#start) to the new files with cmus-b2-rename. Returns the new files' paths."""
+    out, pairs = [], []
+    for image, tracks in images.items():
+        d = os.path.dirname(image)
+        cues = [f"{d}/{n}" for n in os.listdir(os.path.join(roots[0], d)) if n.lower().endswith(".cue")]
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt") as lst:
+            lst.write("\n".join([image, *cues]) + "\n")
+            lst.flush()
+            subprocess.run(["rclone", "copy", f"{a.remote}/music", music, "--files-from-raw", lst.name, "--progress"],
+                           check=True)
+        rem = {}  # REM DATE and GENRE of the .cue, for an image without those tags
+        for c in cues:
+            with open(os.path.join(music, c), encoding="utf-8", errors="replace") as f:
+                rem.update((k.lower(), v.strip('"')) for k, v in re.findall(r'^\s*REM\s+(DATE|GENRE)\s+(.+?)\s*$', f.read(), re.M))
+        tracks = sorted(tracks, key=lambda t: t["start"])
+        for i, t in enumerate(tracks):
+            name = re.sub(r'[/\\:*?"<>|]', "_", t["title"])
+            new = f"{d}/{t['track'] or i + 1:02d} - {name}.flac"
+            print(f"Cutting {new}")
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", os.path.join(music, image), "-ss", str(t["start"]),
+                            *(["-to", str(tracks[i + 1]["start"])] if i + 1 < len(tracks) else []),
+                            "-map", "0:a:0", "-map_metadata", "-1", "-c:a", "flac", os.path.join(music, new)], check=True)
+            m = mutagen.File(os.path.join(music, new), easy=True)
+            for tag, value in (("title", t["title"]), ("artist", t["artist"]), ("album", t["album"]),
+                               ("albumartist", t["albumartist"]), ("date", t["year"] or rem.get("date")),
+                               ("genre", t["genre"] or rem.get("genre"))):
+                if value:
+                    m[tag] = str(value)
+            m["tracknumber"] = str(t["track"] or i + 1)
+            m.save()
+            out.append(new)
+            pairs += [f"{image}#{float(t['start'])}", new]
+        for x in [image, *cues]:
+            trash(os.path.join(music, x))
+    dirs = sorted({os.path.dirname(x) for x in images})
+    print("Uploading the tracks...")
+    subprocess.run([os.path.join(tools, "sync-music.sh"), "--", *dirs], check=True, env={**os.environ, "B2_PLAYER_MUSIC": music})
+    for image in images:
+        d = os.path.dirname(image)
+        for n in os.listdir(os.path.join(roots[0], d)):
+            if n.lower().endswith(".cue") or f"{d}/{n}" == image:
+                subprocess.run(["rclone", "deletefile", f"{a.remote}/music/{d}/{n}"], check=True)  # hides it on B2
+        subprocess.run(["rclone", "deletefile", f"{a.remote}/lite/{image}.opus"], capture_output=True)
+    print("Publishing the catalog...")
+    subprocess.run([os.path.join(tools, "publish-catalog.sh")], check=True, env={**os.environ, "LITE": "0"})
+    # moves nothing in the bucket (the old ids are no files), only the likes, playlists and history
+    subprocess.run([os.path.join(os.path.dirname(os.path.realpath(__file__)), "cmus-b2-rename"), *pairs],
+                   input="y\n", text=True, check=True)
+    return out
+
+
 roots = [option("bucket_dir"), option("download_dir")]
+new_dirs = []
 if not roots[0]:
     done("Set bucket_dir in cmus.", 1)
 paths = sorted({key_of(f, roots) for f in a.files if not f.startswith("cue://")} - {None})
 if a.pick:
-    sizes, images = {}, set()
+    sizes, images = {}, {}  # images: CUE image -> its tracks
     with gzip.open(os.path.join(OUT, "catalog.json.gz"), "rt", encoding="utf-8") as f:
         for al in json.load(f)["albums"]:
             for t in al["tracks"]:
                 sizes[t["path"]] = t.get("size", 0)
                 if "start" in t:
-                    images.add(t["path"])
+                    images.setdefault(t["path"], []).append(
+                        {**t, "album": al["title"], "albumartist": al["artist"], "year": al.get("year"), "genre": al.get("genre")})
     keys = [key_of(f, roots) for f in a.files or [query().get("file", "")]]  # without a selection, the playing track
     cue_dirs = {k[0] for k in keys if isinstance(k, tuple)}  # a CUE track's key is (its folder, number)
     tree = sorted(sizes)
@@ -84,12 +142,22 @@ if a.pick:
     if not marked:
         sys.exit()
     paths = [tree[i] for i in marked]
+    cut = [x for x in paths if x in images]
+    if cut:
+        print("Picard sees a CUE image as one file. These are cut into FLAC tracks first:\n  " + "\n  ".join(cut))
+        print("The image and its .cue are replaced in the bucket (hidden, restorable for 30 days); "
+              "likes, playlists and history move to the new tracks.")
+        if input("Cut them? [y/N] ").strip().lower() == "y":
+            new_dirs = [d for d in {os.path.dirname(x) for x in cut} if not os.path.isdir(os.path.join(music, d))]
+            paths = [x for x in paths if x not in images] + split({x: images[x] for x in cut})
+        else:
+            paths = [x for x in paths if x not in images]
 if not paths:
     done("No bucket tracks selected (CUE images are not tagged with Picard).", 1)
 if not a.pick and len(paths) < len(a.files):
     print("CUE images and files outside the bucket are left out.")
 dirs = sorted({os.path.dirname(x) for x in paths})
-new_dirs = [d for d in dirs if not os.path.isdir(os.path.join(music, d))]
+new_dirs += [d for d in dirs if not os.path.isdir(os.path.join(music, d))]
 missing = [x for x in paths if not os.path.exists(os.path.join(music, x))]
 
 if missing:
