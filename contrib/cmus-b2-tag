@@ -52,6 +52,16 @@ def done(msg, code=0):
     sys.exit(code)
 
 
+def failed(*exc):
+    """An error keeps the window open, so that it can be read."""
+    sys.__excepthook__(*exc)
+    if not a.edits:
+        input("Failed. Enter closes the window.")
+
+
+sys.excepthook = failed
+
+
 def stamps(dirs):
     """size and mtime of every file in the album folders"""
     out = {}
