@@ -121,7 +121,12 @@ cues = {}
 def cue_of(d):
     """The .cue file the catalog split a single-file rip by."""
     if d not in cues:
-        names = sorted(n for n in os.listdir(os.path.join(mount, d)) if n.lower().endswith(".cue"))
+        try:
+            names = os.listdir(os.path.join(mount, d))
+        except FileNotFoundError:
+            # an album added after the mount: the NFS client of macOS keeps the old listing, so the bucket is asked
+            names = subprocess.run(["rclone", "lsf", f"{a.remote}/music/{d}"], capture_output=True, text=True).stdout.splitlines()
+        names = sorted(n for n in names if n.lower().endswith(".cue"))
         cues[d] = os.path.join(mount, d, names[0]) if names else None
     return cues[d]
 
