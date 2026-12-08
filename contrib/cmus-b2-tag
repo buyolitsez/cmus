@@ -9,7 +9,8 @@ from the bucket first. Picard opens them in a window of its own: save the tags
 there and close it. Then the changed files are uploaded with
 sync-music.sh, the catalog is republished (without new light copies) and the
 cmus library refreshed; the copies made only for tagging are removed.
-CUE images are left out: Picard tags them as one file. Keep renaming and moving
+CUE images are left out, but --pick offers them: Picard tags an image as one file, and the catalog takes only
+the year, genre and cover from it (the titles, artists and album come from the .cue). Keep renaming and moving
 files off in Picard's options: the bucket knows the files by their paths, so
 nothing is uploaded when Picard renamed a file.
 With --edits FILE.json (a list of {"path": bucket path, "tag": easy tag name, "value": ...}) the tags are
@@ -65,10 +66,18 @@ if not roots[0]:
     done("Set bucket_dir in cmus.", 1)
 paths = sorted({key_of(f, roots) for f in a.files if not f.startswith("cue://")} - {None})
 if a.pick:
+    sizes, images = {}, set()
     with gzip.open(os.path.join(OUT, "catalog.json.gz"), "rt", encoding="utf-8") as f:
-        sizes = {t["path"]: t.get("size", 0) for al in json.load(f)["albums"] for t in al["tracks"] if "start" not in t}
-    tree, selected = sorted(sizes), set(paths)
-    at = key_of((a.files or [query().get("file", "")])[0], roots)  # a CUE track's key is (its folder, number)
+        for al in json.load(f)["albums"]:
+            for t in al["tracks"]:
+                sizes[t["path"]] = t.get("size", 0)
+                if "start" in t:
+                    images.add(t["path"])
+    keys = [key_of(f, roots) for f in a.files or [query().get("file", "")]]  # without a selection, the playing track
+    cue_dirs = {k[0] for k in keys if isinstance(k, tuple)}  # a CUE track's key is (its folder, number)
+    tree = sorted(sizes)
+    selected = set(keys) | {x for x in images if os.path.dirname(x) in cue_dirs}
+    at = keys[0]
     marked = curses.wrapper(pick, "Tag with Picard", [(i, x, sizes[x]) for i, x in enumerate(tree)],
                             at=at[0] if isinstance(at, tuple) else at and os.path.dirname(at),
                             enter="open marked in Picard", marks={i for i, x in enumerate(tree) if x in selected})
