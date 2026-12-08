@@ -92,19 +92,20 @@ def split(images):
                 rem.update((k.lower(), v.strip('"')) for k, v in re.findall(r'^\s*REM\s+(DATE|GENRE)\s+(.+?)\s*$', f.read(), re.M))
         tracks = sorted(tracks, key=lambda t: t["start"])
         for i, t in enumerate(tracks):
+            n = t.get("track") or i + 1  # the catalog leaves out a track's artist when it is the album's, and some numbers
             name = re.sub(r'[/\\:*?"<>|]', "_", t["title"])
-            new = f"{d}/{t['track'] or i + 1:02d} - {name}.flac"
+            new = f"{d}/{n:02d} - {name}.flac"
             print(f"Cutting {new}")
             subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", os.path.join(music, image), "-ss", str(t["start"]),
                             *(["-to", str(tracks[i + 1]["start"])] if i + 1 < len(tracks) else []),
                             "-map", "0:a:0", "-map_metadata", "-1", "-c:a", "flac", os.path.join(music, new)], check=True)
             m = mutagen.File(os.path.join(music, new), easy=True)
-            for tag, value in (("title", t["title"]), ("artist", t["artist"]), ("album", t["album"]),
+            for tag, value in (("title", t["title"]), ("artist", t.get("artist") or t["albumartist"]), ("album", t["album"]),
                                ("albumartist", t["albumartist"]), ("date", t["year"] or rem.get("date")),
                                ("genre", t["genre"] or rem.get("genre"))):
                 if value:
                     m[tag] = str(value)
-            m["tracknumber"] = str(t["track"] or i + 1)
+            m["tracknumber"] = str(n)
             m.save()
             out.append(new)
             pairs += [f"{image}#{float(t['start'])}", new]
