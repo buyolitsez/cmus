@@ -199,7 +199,7 @@ def prune(node, gone):
 
 
 def pick(scr, title, files, fmt=size, ordered=False, play=None, at=None, enter="download marked", unit="files", keys=None,
-         kind=None):
+         kind=None, marks=()):
     """Tree of folders and files: arrows move and open folders, Space marks.
     Returns the indices of the marked files, or None. fmt shows the third field of files; ordered keeps
     the order of files instead of sorting by name. play(indices) plays files (a folder, or a file and
@@ -207,7 +207,8 @@ def pick(scr, title, files, fmt=size, ordered=False, play=None, at=None, enter="
     tree to open and start on; enter names what Enter does and unit what the leaves are. keys maps more keys
     to (label, run): run(indices) gets the marked files, or the ones under the cursor, outside curses, and may
     return the indices of files that are gone, to drop from the tree. kind(name) gives
-    a top folder's kind, such as its format, or None: f then cycles through showing only the folders of one kind."""
+    a top folder's kind, such as its format, or None: f then cycles through showing only the folders of one kind.
+    marks are the indices of the files marked at the start."""
     root = Node("")
     for i, path, n in files:
         node = root
@@ -216,6 +217,8 @@ def pick(scr, title, files, fmt=size, ordered=False, play=None, at=None, enter="
             leaf = j == len(parts) - 1
             node = node.children.setdefault(part, Node(part, node, i if leaf else None))
             node.size += n
+    for f in root.files():
+        f.marked = f.index in marks
     root.open = True
     if len(root.children) == 1:  # the torrent's own folder
         next(iter(root.children.values())).open = True
