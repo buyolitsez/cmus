@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Tag the bucket tracks selected in cmus with MusicBrainz Picard.
-In cmus: ":bind common K run footclient -N <repo>/contrib/cmus-b2-tag" opens it
-in a new window for the selected track, album or artist. The files are tagged
+In cmus: ":bind common K run footclient -N <repo>/contrib/cmus-b2-tag --pick" opens a new window
+with the bucket's folders as a tree, open at the selected track, album or artist with its files
+marked: Space marks more files and folders or unmarks them, Enter opens the marked ones in Picard.
+Without --pick the files given are opened in Picard at once. The files are tagged
 at their path in the music folder (download_dir): the ones not there are copied
 from the bucket first. Picard opens them in a window of its own: save the tags
 there and close it. Then the changed files are uploaded with
@@ -14,6 +16,7 @@ With --edits FILE.json (a list of {"path": bucket path, "tag": easy tag name, "v
 written without Picard and the window does not wait for Enter at the end (contrib/cmus-b2-release uses it).
 """
 import argparse
+import curses
 import gzip
 import json
 import os
@@ -24,10 +27,11 @@ import tempfile
 
 import mutagen
 
-from cmus_b2 import REMOTE, key_of, option, picard
+from cmus_b2 import OUT, REMOTE, key_of, option, pick, picard, query
 
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-p.add_argument("files", nargs="+", help="files of the selected tracks, as cmus passes them")
+p.add_argument("files", nargs="*", help="files of the selected tracks, as cmus passes them")
+p.add_argument("--pick", action="store_true", help="choose the files in a tree of the bucket's folders first")
 p.add_argument("--music", default="~/Music")
 p.add_argument("--remote", default=REMOTE, help="rclone path of the bucket")
 p.add_argument("--tools", default="~/projects/b2-player/tools", help="sync-music.sh and publish-catalog.sh")
@@ -60,9 +64,20 @@ roots = [option("bucket_dir"), option("download_dir")]
 if not roots[0]:
     done("Set bucket_dir in cmus.", 1)
 paths = sorted({key_of(f, roots) for f in a.files if not f.startswith("cue://")} - {None})
+if a.pick:
+    with gzip.open(os.path.join(OUT, "catalog.json.gz"), "rt", encoding="utf-8") as f:
+        sizes = {t["path"]: t.get("size", 0) for al in json.load(f)["albums"] for t in al["tracks"] if "start" not in t}
+    tree, selected = sorted(sizes), set(paths)
+    at = key_of((a.files or [query().get("file", "")])[0], roots)  # a CUE track's key is (its folder, number)
+    marked = curses.wrapper(pick, "Tag with Picard", [(i, x, sizes[x]) for i, x in enumerate(tree)],
+                            at=at[0] if isinstance(at, tuple) else at and os.path.dirname(at),
+                            enter="open marked in Picard", marks={i for i, x in enumerate(tree) if x in selected})
+    if not marked:
+        sys.exit()
+    paths = [tree[i] for i in marked]
 if not paths:
     done("No bucket tracks selected (CUE images are not tagged with Picard).", 1)
-if len(paths) < len(a.files):
+if not a.pick and len(paths) < len(a.files):
     print("CUE images and files outside the bucket are left out.")
 dirs = sorted({os.path.dirname(x) for x in paths})
 new_dirs = [d for d in dirs if not os.path.isdir(os.path.join(music, d))]
