@@ -19,10 +19,10 @@ the artist is there, otherwise a new path in the same genre/artist/album
 layout); you answer in words or with paths until you accept. Albums from YouTube
 Music and Soulseek then download and get added in the background, shown at the
 top of the first screen, while you search for more (what to do with Picard and
-the local copy is asked before). A torrent downloads in the window. Then downloads only
-the marked files, offers to tag them in MusicBrainz Picard first, uploads them with sync-music.sh, republishes the catalog,
-refreshes the cmus library and hands the torrent to cmus-b2-seed, which seeds
-it from the bucket. YouTube Music tracks are its best stream without a
+the local copy is asked before). A torrent goes the same way: only the marked files download in the
+background, then are tagged in MusicBrainz Picard if asked, uploaded with sync-music.sh, the catalog is
+republished, the cmus library refreshed and the torrent handed to cmus-b2-seed, which seeds
+it from the bucket; an album that fails the check stays in the music folder, not uploaded. YouTube Music tracks are its best stream without a
 re-encode (Opus about 130 kbit/s without Premium), tagged, with cover.jpg. The local copy is removed, kept (cmus plays it as
 downloaded) or you are asked, by the cmus option added_local_copy.
 
@@ -249,8 +249,7 @@ def download(info, files, save_path, resume):
     h = ses.add_torrent(params)
     while True:
         s = h.status()
-        print(f"\r{s.progress * 100:5.1f}%  {s.download_rate / 2**20:5.1f} MB/s  peers {s.num_peers}   ",
-              end="", flush=True)
+        say(f"{s.progress * 100:5.1f}%  {s.download_rate / 2**20:5.1f} MB/s  peers {s.num_peers}")
         if s.is_finished:
             break
         time.sleep(1)
@@ -625,9 +624,10 @@ def add_soulseek(query):
     return True
 
 
-def start_job(where, albums, tag=None, keep=None):
+def start_job(where, albums, tag=None, keep=None, torrent=None):
     """Downloads and adds the albums in a background process (run_job), so the window can search again.
-    tag (Picard) and keep (the local copy: keep or delete) are asked if not given."""
+    tag (Picard) and keep (the local copy: keep or delete) are asked if not given. A torrent's file is
+    copied to the job, as the one in ~/Downloads may go before the download ends."""
     if tag is None:
         tag = bool(shutil.which("picard")) and ask("Tag with Picard after downloading? [y/N] ").lower() == "y"
     keep = keep or option("added_local_copy") or "ask"
@@ -635,6 +635,8 @@ def start_job(where, albums, tag=None, keep=None):
         keep = "keep" if ask("Remove the local copy once it is in the bucket? [Y/n] ").lower() == "n" else "delete"
     d = os.path.join(JOBS, str(uuid.uuid4()))
     os.makedirs(d)
+    if torrent:
+        shutil.copy(torrent, os.path.join(d, "job.torrent"))
     with open(os.path.join(d, "job.json"), "w", encoding="utf-8") as f:
         json.dump({"source": where, "albums": albums, "tag": tag, "local_copy": keep}, f, ensure_ascii=False)
     with open(os.path.join(d, "status"), "w") as f:
@@ -746,7 +748,8 @@ def discard(folder):
 
 def run_job(d):
     """A background download: downloads the albums, then adds them one job at a time (the catalog is
-    published by one at once). Soulseek albums with files that did not download are skipped."""
+    published by one at once). Soulseek albums with files that did not download are skipped, and so are
+    albums that fail check_album; a torrent's are kept in the music folder, as they are, to decide by hand."""
     global job_status
     job_status = os.path.join(d, "status")
     with open(os.path.join(d, "pid"), "w") as f:
@@ -754,10 +757,22 @@ def run_job(d):
     job = json.load(open(os.path.join(d, "job.json"), encoding="utf-8"))
     try:
         plan, skipped, notes = {}, [], []
+        torrent = lt.torrent_info(os.path.join(d, "job.torrent")) if job["source"] == "Torrent" else None
+        if torrent:
+            incoming = os.path.join(cache, "incoming", str(torrent.info_hashes().get_best()))
+            print(f"Downloading {torrent.name()}")
+            download(torrent, [i for x in job["albums"] for i in x["files"]], incoming, incoming + ".resume")
         for x in job["albums"]:
             folder = os.path.join(music, x["target"])
             print(f"Downloading {x['target']}")
-            if job["source"] == "YouTube Music":
+            if torrent:
+                os.makedirs(os.path.dirname(folder), exist_ok=True)
+                if x["src"]:
+                    shutil.move(os.path.join(incoming, x["src"]), folder)
+                else:  # single-file torrent
+                    os.makedirs(folder)
+                    shutil.move(os.path.join(incoming, torrent.layout().file_path(0)), folder)
+            elif job["source"] == "YouTube Music":
                 yt_download(x["album"], x["tracks"], folder)
             else:
                 failed, reason = slsk_download(x["user"], x["files"], folder)
@@ -767,10 +782,12 @@ def run_job(d):
                     skipped.append(f"{os.path.basename(x['target'])} ({len(failed)} files did not download"
                                    + (f": {reason}" if reason else "") + ")")
                     continue
-            problems, ns = check_album(folder)
+            problems, ns = check_album(folder, remove=not torrent)  # a torrent's files are seeded as they are
             if problems:
-                discard(folder)
-                skipped.append(f"{os.path.basename(x['target'])} ({problems[0]})")
+                if not torrent:
+                    discard(folder)
+                skipped.append(f"{os.path.basename(x['target'])} ({problems[0]}"
+                               + (f", kept in {folder}" if torrent else "") + ")")
                 continue
             notes += ns
             plan[x["target"]] = x["target"]
@@ -779,7 +796,12 @@ def run_job(d):
             with open(os.path.join(JOBS, "upload.lock"), "w") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 upload(plan, job["tag"])
+            if torrent:
+                seed(d, torrent, incoming, [x for x in job["albums"] if x["target"] in plan])
             remove_local(plan, job["local_copy"])
+        if torrent:  # the files not picked or not added
+            shutil.rmtree(incoming, ignore_errors=True)
+            os.remove(incoming + ".resume")
         say(("done" + (", skipped: " + ", ".join(skipped) if skipped else "") if plan else
              "error: skipped " + ", ".join(skipped)) + "".join(f"; {n}" for n in notes))
     except Exception as e:
@@ -906,6 +928,7 @@ def serve(port):
 
 
 def add_torrent(path):
+    """Adds albums from a torrent in the background. Returns None if nothing was added."""
     info = lt.torrent_info(path)
     fs = info.layout()
     print(f"Torrent: {os.path.basename(path)}")
@@ -913,7 +936,7 @@ def add_torrent(path):
     picked = curses.wrapper(pick, info.name(), [(i, fs.file_path(i), fs.file_size(i)) for i in range(fs.num_files())
                                                 if not fs.file_flags(i) & lt.file_storage.flag_pad_file])
     if not picked:
-        return {}
+        return None
     albums = {}  # album folder in the torrent -> indices of its picked files (all files below it)
     for i in picked:
         if os.path.splitext(fs.file_path(i))[1].lower() in AUDIO_EXT:
@@ -926,50 +949,31 @@ def add_torrent(path):
         else:
             albums[src].append(i)
     if not albums:
-        sys.exit("No audio files picked")
+        raise ValueError("No audio files picked")
     chosen = sorted(albums)
 
     plan = plan_albums(f'the torrent "{info.name()}"',
                        {src: [os.path.relpath(fs.file_path(i), src or ".") for i in albums[src]] for src in chosen})
     if not plan:
-        return {}
+        return None
+    start_job("Torrent", [{"target": target, "src": src, "files": albums[src]} for src, target in plan.items()],
+              torrent=path)
+    return True
 
-    incoming = os.path.join(cache, "incoming", str(info.info_hashes().get_best()))
-    resume = incoming + ".resume"
-    download(info, [i for src in plan for i in albums[src]], incoming, resume)
-    for src, target in plan.items():
-        dst = os.path.join(music, target)
-        if src:
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            shutil.move(os.path.join(incoming, src), dst)
-        else:  # single-file torrent
-            os.makedirs(dst)
-            shutil.move(os.path.join(incoming, fs.file_path(0)), dst)
-    shutil.rmtree(incoming)
-    # the files stay as they are: they are seeded back from the bucket
-    problems, warnings = [], []
-    for target in plan.values():
-        p, w = check_album(os.path.join(music, target), remove=False)
-        problems, warnings = problems + p, warnings + w
-    for n in warnings:
-        print(n)
-    if problems and ask("Upload anyway? [y/N] ").lower() != "y":
-        sys.exit("Not uploaded, the files are in " + ", ".join(os.path.join(music, t) for t in plan.values()))
-    upload(plan)
 
-    # seeding from the bucket (contrib/cmus-b2-seed), with the files at their library paths
-    seed_map = {}
-    for src, target in plan.items():
-        for i in albums[src]:
-            rel = fs.file_path(i)[len(src) + 1:] if src else os.path.basename(fs.file_path(i))
-            seed_map[str(i)] = os.path.join(target, rel)
+def seed(d, info, incoming, albums):
+    """Hands the torrent to cmus-b2-seed, which seeds the added albums' files from the bucket at their library paths."""
+    fs, seed_map = info.layout(), {}
+    for x in albums:
+        for i in x["files"]:
+            rel = fs.file_path(i)[len(x["src"]) + 1:] if x["src"] else os.path.basename(fs.file_path(i))
+            seed_map[str(i)] = os.path.join(x["target"], rel)
     with open(incoming + ".map", "w", encoding="utf-8") as f:
         json.dump(seed_map, f, ensure_ascii=False)
     here = os.path.dirname(os.path.realpath(__file__))
-    subprocess.run([os.path.join(here, "cmus-b2-seed"), "add", path, incoming + ".map", resume], check=True)
+    subprocess.run([os.path.join(here, "cmus-b2-seed"), "add", os.path.join(d, "job.torrent"), incoming + ".map",
+                    incoming + ".resume"], check=True)
     os.remove(incoming + ".map")
-    os.remove(resume)
-    return plan
 
 
 def upload(plan, tag=None):
@@ -997,27 +1001,21 @@ def main():
     if a.serve:
         return serve(a.serve)
     if a.torrent:
-        plan = add_torrent(a.torrent)
-    else:
-        torrent, error, where = newest_music_torrent(), "", "YouTube Music"
-        while True:
-            answer = curses.wrapper(source, torrent, error, where)
-            if answer is None:
-                return
-            where, query = answer
-            if not query:
-                plan = add_torrent(torrent)
-                break
-            try:
-                started = add_youtube(query) if where == "YouTube Music" else add_soulseek(query)
-                error = "Downloading in the background, see above; search for more" if started else ""
-            except ValueError as e:  # nothing found: say so and ask again
-                error = str(e)
-    if not plan:
+        if add_torrent(a.torrent):
+            print(f"Downloading in the background, see {JOBS}")
         return
-    remove_local(plan)
-    print("Done")
-    ask("Enter to close")
+    torrent, error, where = newest_music_torrent(), "", "YouTube Music"
+    while True:
+        answer = curses.wrapper(source, torrent, error, where)
+        if answer is None:
+            return
+        where, query = answer
+        try:
+            started = add_torrent(torrent) if not query else \
+                add_youtube(query) if where == "YouTube Music" else add_soulseek(query)
+            error = "Downloading in the background, see above; search for more" if started else ""
+        except ValueError as e:  # nothing found: say so and ask again
+            error = str(e)
 
 
 def remove_local(plan, keep=None):
