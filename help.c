@@ -113,9 +113,8 @@ static void help_add_defaults(void)
 
 	help_add_text("b2-player");
 	help_add_text("---------");
-	help_add_text("y                like: bucket and Last.fm");
+	help_add_text("y                like (synced with the phone)");
 	help_add_text("a                add to the marked playlist (synced with the phone)");
-	help_add_text("Y                sync loved tracks with Last.fm");
 	help_add_text("H / A            show only liked / show all");
 	help_add_text("d                download to ~/Music");
 	help_add_text("X                delete from the bucket (asks first)");
