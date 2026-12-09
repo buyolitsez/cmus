@@ -187,15 +187,16 @@ if cmus_running:
 def playlists():
     """The phone's playlists as cmus playlists, both ways."""
     if cmus_running:
-        subprocess.run([os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "cmus-b2-playlists")])
+        subprocess.run([os.path.join(os.path.dirname(os.path.realpath(sys.argv[0])), "cmus-b2-playlists")])
 
 
 if a.likes:
-    playlists()
     if likes_changed and cmus_running:
         subprocess.run(["cmus-remote", "-C", f"set lastfm_loved_file={likes_file}"], check=True)
     if ratings_changed and cmus_running:
         subprocess.run(["cmus-remote", "-C", f"set album_ratings_file={ratings_file}"], check=True)
+    # after the likes, so that ♥ shows without waiting for it
+    playlists()
     sys.exit()
 
 # lyrics from tags, as contrib/cmus-b2-lyrics reads them
