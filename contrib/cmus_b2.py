@@ -73,9 +73,17 @@ def key_of(filename, roots):
 def cue_files(cue):
     """The audio files a .cue file refers to and the .cue file itself, last,
     as cmus counts the track downloaded once the .cue file is there."""
+    d = os.path.dirname(cue)
     with open(cue, encoding="utf-8", errors="replace") as f:
         names = re.findall(r'^\s*FILE\s+"(.+?)"', f.read(), re.M)
-    return [os.path.join(os.path.dirname(cue), n) for n in names] + [cue]
+    files = []
+    for n in names:
+        # a .cue often names the .wav it was ripped to while the folder has the .flac
+        if not os.path.exists(os.path.join(d, n)):
+            stem = os.path.splitext(n)[0]
+            n = next((x for x in sorted(os.listdir(d)) if os.path.splitext(x)[0] == stem and not x.endswith(".cue")), n)
+        files.append(os.path.join(d, n))
+    return files + [cue]
 
 
 def trash(path):
