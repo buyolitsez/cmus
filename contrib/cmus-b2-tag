@@ -223,18 +223,39 @@ subprocess.run([os.path.join(tools, "sync-music.sh"), "--", *dirs], check=True,
 # make_catalog keeps an album's cover thumbnail once made: drop those of the tagged albums so new art shows
 out = os.path.expanduser(os.environ.get("B2_PLAYER_OUT", "~/.cache/b2-player"))
 covers = os.path.join(out, "covers")
-try:
-    with gzip.open(os.path.join(out, "catalog.json.gz"), "rt", encoding="utf-8") as f:
-        for al in json.load(f)["albums"]:
-            if any(t["path"] in changed for t in al["tracks"]):
-                try:
-                    os.remove(os.path.join(covers, al["id"] + ".jpg"))
-                except FileNotFoundError:
-                    pass
-except FileNotFoundError:
-    pass
+
+
+def album_ids():
+    """Track path -> album id of the tagged tracks in the catalog make_catalog wrote last."""
+    try:
+        with gzip.open(os.path.join(out, "catalog.json.gz"), "rt", encoding="utf-8") as f:
+            return {t["path"]: al["id"] for al in json.load(f)["albums"] for t in al["tracks"] if t["path"] in changed}
+    except FileNotFoundError:
+        return {}
+
+
+old_ids = album_ids()
+for aid in set(old_ids.values()):
+    try:
+        os.remove(os.path.join(covers, aid + ".jpg"))
+    except FileNotFoundError:
+        pass
 print("Publishing the catalog...")
 subprocess.run([os.path.join(tools, "publish-catalog.sh")], check=True, env={**os.environ, "LITE": "0"})
+# An album's id comes from its folder and album tag, and tools/sync-ratings.py matches the diary's ratings to the
+# albums by artist and title: when the tags change the id, the diary lines it matched get an alias to the new id.
+moved = {old_ids[x]: aid for x, aid in album_ids().items() if x in old_ids and old_ids[x] != aid}
+try:
+    with open(os.path.join(out, "ratings-matches.json"), encoding="utf-8") as f:
+        aliases = [f"{artist}\t{title}\t{moved[aid]}\n" for artist, title, aid in json.load(f) if aid in moved]
+except FileNotFoundError:
+    aliases = []
+if aliases:
+    path = os.path.expanduser("~/.config/b2-player/rating-aliases.tsv")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
+        f.writelines(aliases)
+    print(f"The ratings follow the new album ids ({len(aliases)} diary lines aliased).")
 # the mount keeps its directory listings a year (see rclone-b2music.service)
 for d in dirs:
     subprocess.run(["rclone", "rc", "vfs/refresh", f"dir={d}"], capture_output=True)
