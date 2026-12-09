@@ -16,8 +16,9 @@ from where it stopped, and puts the rest of that queue into the cmus play queue:
 ":bind common R shell cmus-b2-now --resume".
 
 Like Spotify Connect: "cmus-b2-now --to-phone" has the phone play on from there once the app is open
-(":bind common W shell cmus-b2-now --to-phone"), and Play on Mac / Arch on the phone has this watcher play
-on here what the phone played. The one that played before stops once the other plays, so nothing goes quiet.
+(":bind common W shell cmus-b2-now --to-phone"), and Mac / Arch in the phone's device list has this watcher play
+on here what the phone played or the other computer plays. The one that played before stops once the other plays,
+so nothing goes quiet.
 """
 import fcntl
 import json
@@ -64,6 +65,12 @@ def position_now(h, duration):
 def finished(h, duration):
     """Paused at the end of its track: the phone's queue ran out, nothing there to go on with."""
     return not h.get("playing") and h["position_ms"] / 1000 >= duration - 2
+
+
+def taken_over(h, since):
+    """Another device plays on from here since then: the play written by the phone, or by the computer the phone
+    sent the queue to, names this one as the device that stops. One still on its way to another computer is not yet."""
+    return bool(h and h.get("from") == DEVICE and h.get("playing") and h["device"] != DEVICE and not h.get("to") and h["time"] > since)
 
 
 def album_of(tracks, tid):
@@ -230,6 +237,11 @@ def hook(args):
     quiet = take(QUIET) is not None and status != "playing"
     with open(STATE, "w") as f:
         f.write(f"{pid} {status} {file}\n")
+    # The next track began while the phone took over from here, before the watcher saw it: pause instead of writing over that.
+    if status == "playing" and prev_pid == pid and prev_status == "playing" and taken_over(fetch(), prev_time):
+        open(QUIET, "w").close()
+        cmus("-C", "player-pause")
+        return
     # Play on the track cmus stood paused on, not a newly chosen one: the phone's queue, when it played later, goes on.
     # Only a file written after the pause: an older one is what the phone played before, still there when this
     # track was not written (not in the catalog) or an upload of the phone landed late.
@@ -285,7 +297,7 @@ def watch():
         h = fetch()
         if status == "playing":
             # played on from here since cmus started playing: the phone plays now
-            if h and h.get("from") == DEVICE and h.get("playing") and h["device"] != DEVICE and h["time"] > os.path.getmtime(STATE) * 1000:
+            if taken_over(h, os.path.getmtime(STATE) * 1000):
                 open(QUIET, "w").close()
                 cmus("-C", "player-pause")
             shown = None
@@ -300,7 +312,7 @@ def watch():
             if resume(h) == 0:
                 # written again from the spot it went to, so the phone stops
                 with open(FROM, "w") as f:
-                    f.write(h["device"])
+                    f.write(h.get("from") or h["device"])
                 hook(["status", "playing"])
                 continue
         if h and h.get("device") != DEVICE:
