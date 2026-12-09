@@ -203,7 +203,8 @@ this month and in total. What is sent is read from the bucket, so a month is cap
 
 In `~/.config/cmus/rc`: `set lastfm_loved_file=~/.cache/cmus-b2/likes` (likes from the catalog and `state/likes.json`)
 and `set album_ratings_file=~/.cache/cmus-b2/ratings` (album ratings from `state/ratings.json`).
-Run `contrib/cmus-b2` again after the catalog changes; `:update-cache` drops tracks deleted from the bucket.
+`:bind common u shell <repo>/contrib/cmus-b2` makes `u` reload the library from the catalog now, with a message in
+cmus, instead of `:update-cache`, which reads the tags of every file over the mount and hangs cmus for hours.
 
 Likes sync both ways with the phone through `state/likes.json`. `:bind common K run cmus-b2-like` likes the selected
 tracks (or unlikes them if all are liked; `cmus-b2-like --like` only likes them); the change goes on top of the bucket
