@@ -116,6 +116,7 @@ static void help_add_defaults(void)
 	help_add_text("y                like (synced with the phone)");
 	help_add_text("a                add to the marked playlist (synced with the phone)");
 	help_add_text("H / A            show only liked / show all");
+	help_add_text("u                update the library from the catalog now");
 	help_add_text("d                download to ~/Music");
 	help_add_text("X                delete from the bucket (asks first)");
 	help_add_text("K                tag with Picard (track, album or artist)");
