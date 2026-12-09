@@ -68,10 +68,15 @@ def track_of(line):
             return tid
         path = path.split("/", 1)[1]
 
-r = subprocess.run(["rclone", "cat", f"{REMOTE}/state/playlists.json"], capture_output=True)
-if r.returncode:
-    sys.exit(f"state/playlists.json: {r.stderr.decode(errors='replace').strip()}")
-remote_json = json.loads(r.stdout)
+def fetch():
+    r = subprocess.run(["rclone", "cat", f"{REMOTE}/state/playlists.json"], capture_output=True)
+    if r.returncode:
+        sys.exit(f"state/playlists.json: {r.stderr.decode(errors='replace').strip()}")
+    return r.stdout
+
+
+fetched = fetch()
+remote_json = json.loads(fetched)
 remote = remote_json.get("playlists", [])
 try:
     with open(state_file, encoding="utf-8") as f:
@@ -179,6 +184,9 @@ if merged != remote:
     if a.dry_run:
         diff(remote, merged, "phone")
     else:
+        # the phone or the other computer wrote meanwhile: the next run merges with that
+        if fetch() != fetched:
+            sys.exit("state/playlists.json changed meanwhile, next time")
         data = json.dumps(dict(remote_json, playlists=merged), ensure_ascii=False, indent=1).encode("utf-8")
         subprocess.run(["rclone", "rcat", f"{REMOTE}/state/playlists.json"], input=data, check=True)
 
