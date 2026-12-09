@@ -18,7 +18,7 @@ from where it stopped, and puts the rest of that queue into the cmus play queue:
 Like Spotify Connect: "cmus-b2-now --to-phone" has the phone play on from there once the app is open
 (":bind common W shell cmus-b2-now --to-phone"), and Mac / Arch in the phone's device list has this watcher play
 on here what the phone played or the other computer plays. The one that played before stops once the other plays,
-so nothing goes quiet.
+so nothing goes quiet. While this computer plays, the phone's play, pause, skips and seeks act here.
 """
 import fcntl
 import json
@@ -285,8 +285,8 @@ def remote_at(h, tracks):
 
 def watch():
     """While cmus runs. Not playing: what the phone plays, in the status line. The position moves on in cmus
-    itself; the file is read again as the track ends there, and every 5 s for a pause, a skip or a queue sent here.
-    Playing: every 2 s, for the phone playing on from here, which pauses cmus."""
+    itself; the file is read again as the track ends there, and every 2 s for a pause, a skip or a queue sent here.
+    Playing: every 2 s, for the phone playing on from here, which pauses cmus, or its buttons acting here."""
     lock = open(os.path.join(OUT, "now-playing-watch.lock"), "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -295,6 +295,20 @@ def watch():
     tracks, catalog_mtime, shown, sent = {}, None, None, None
     while (status := query().get("status")):
         h = fetch()
+        # Sent here from the phone in the last 10 minutes: play that track from that spot, or pause, as its
+        # buttons ask while this computer plays or was paused from there.
+        if h and h.get("to") == DEVICE and h["time"] != sent and time.time() * 1000 - h["time"] < 600_000:
+            sent = h["time"]
+            if h.get("action") == "pause":
+                if status == "playing":
+                    cmus("-C", "player-pause")
+            elif resume(h) == 0:
+                # Played on from another device: written again from the spot it went to, so that one stops.
+                if status != "playing":
+                    with open(FROM, "w") as f:
+                        f.write(h.get("from") or h["device"])
+                hook(["status", "playing"])
+                continue
         if status == "playing":
             # played on from here since cmus started playing: the phone plays now
             if taken_over(h, os.path.getmtime(STATE) * 1000):
@@ -305,16 +319,7 @@ def watch():
             continue
         line, key = None, None
         # nothing new for an hour: the phone is not about to play
-        wait = 5 if h and time.time() * 1000 - h["time"] < 3600_000 else 60
-        # sent here from the phone in the last 10 minutes: play on from there
-        if h and h.get("to") == DEVICE and h["time"] != sent and time.time() * 1000 - h["time"] < 600_000:
-            sent = h["time"]
-            if resume(h) == 0:
-                # written again from the spot it went to, so the phone stops
-                with open(FROM, "w") as f:
-                    f.write(h.get("from") or h["device"])
-                hook(["status", "playing"])
-                continue
+        wait = 2 if h and time.time() * 1000 - h["time"] < 3600_000 else 60
         if h and h.get("device") != DEVICE:
             mtime = os.path.getmtime(os.path.join(OUT, "catalog.json.gz"))
             if mtime != catalog_mtime:
@@ -327,7 +332,7 @@ def watch():
                 line = f"{int(pos)} {int(duration)} {int(playing)} {h['device'].capitalize()} {'▶' if playing else '⏸'} {title} — {artist}"
                 key = (h["time"], title)
                 if playing:
-                    wait = max(1, min(5, duration - pos + 0.5))
+                    wait = max(1, min(2, duration - pos + 0.5))
         # cmus moves the position on by itself: the same line is not sent again
         if key != shown:
             cmus("-C", f"remote-now {line}" if line else "remote-now")
