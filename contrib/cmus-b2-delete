@@ -53,6 +53,11 @@ with gzip.open(catalog_file, "rt", encoding="utf-8") as f:
     catalog = json.load(f)
 
 affected = [al for al in catalog["albums"] if any(t["path"] in paths for t in al["tracks"])]
+if not affected:
+    print("None of the selected tracks is in the catalog:")
+    for p in sorted(paths)[:5]:
+        print(f"  {p}")
+    done("Nothing deleted.", 1)
 print("To delete from the bucket:")
 for al in affected:
     n = sum(t["path"] in paths for t in al["tracks"])

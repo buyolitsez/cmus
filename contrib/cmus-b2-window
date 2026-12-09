@@ -1,0 +1,8 @@
+#!/bin/bash
+# footclient -N for the Mac: runs the command in a new iTerm window with this PATH and environment.
+# In cmus: ":bind common X run cmus-b2-window <repo>/contrib/cmus-b2-delete".
+# The command goes through a script file: iTerm splits a command line itself and
+# drops the backslashes of printf %q, so paths with spaces came apart.
+f=$(mktemp "${TMPDIR:-/tmp}/cmus-b2-window.XXXXXX")
+printf 'rm -f %q\ncd ~\nexec /usr/bin/env PATH=%q CMUS_B2_MIRROR=1 %s\n' "$f" "$PATH" "$(printf '%q ' "$@")" >"$f"
+osascript -e 'on run argv' -e 'tell application "iTerm" to create window with default profile command ("/bin/bash " & quoted form of (item 1 of argv))' -e 'end run' "$f" >/dev/null
