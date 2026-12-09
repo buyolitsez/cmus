@@ -43,6 +43,7 @@ void pl_init_options(void);
 void pl_exit(void);
 void pl_save(void);
 void pl_import(const char *path);
+void pl_reload(const char *name);
 void pl_export_selected_pl(const char *path);
 struct searchable *pl_get_searchable(void);
 int pl_add_file_to_marked_pl(const char *file);

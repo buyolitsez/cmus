@@ -646,6 +646,27 @@ void pl_save(void)
 	pl_save_all();
 }
 
+/* reads the playlist's file again, or loads a new one; for contrib/cmus-b2-playlists */
+void pl_reload(const char *name)
+{
+	struct playlist *pl;
+	list_for_each_entry(pl, &pl_head, node) {
+		if (strcmp(pl->name, name) == 0) {
+			pl_clear_pl(pl);
+			char *full = pl_name_to_pl_file(name);
+			cmus_add(pl_add_cb, full, FILE_TYPE_PL, JOB_TYPE_PL, 0, pl);
+			free(full);
+			return;
+		}
+	}
+	if (strchr(name, '/')) {
+		error_msg("playlists cannot contain the '/' character");
+		return;
+	}
+	pl_load_one(name);
+	pl_list_win->changed = 1;
+}
+
 void pl_import(const char *path)
 {
 	const char *file = get_filename(path);

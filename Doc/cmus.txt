@@ -534,8 +534,15 @@ pl-import [filename]
 	Imports a playlist into the playlist view. The argument can be omitted in
 	the file browser view.
 
+pl-reload <name>
+	Reads the playlist with the given name again from its file in the
+	playlists directory, or adds it if there is no such playlist.
+
 pl-rename <name>
 	Renames the selected playlist.
+
+pl-save
+	Saves all playlists to the playlists directory now, not only on exit.
 
 player-next (*b*)
 	Skips to the next track.

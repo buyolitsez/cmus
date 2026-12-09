@@ -1372,6 +1372,19 @@ static void cmd_pl_rename(char *arg)
 		info_msg(":pl-rename only works in view 3");
 }
 
+static void cmd_pl_save(char *arg)
+{
+	if (worker_has_job_by_type(JOB_TYPE_PL))
+		error_msg("can't save when tracks are being added");
+	else
+		pl_save();
+}
+
+static void cmd_pl_reload(char *arg)
+{
+	pl_reload(arg);
+}
+
 static void cmd_pl_delete(char *arg)
 {
 	int flag = parse_flags((const char **)&arg, "a");
@@ -2698,7 +2711,9 @@ struct command commands[] = {
 	{ "pl-create",             cmd_pl_create,        1, -1, NULL,                 0, 0          },
 	{ "pl-export",             cmd_pl_export,        1, -1, NULL,                 0, 0          },
 	{ "pl-import",             cmd_pl_import,        0, -1, NULL,                 0, 0          },
+	{ "pl-reload",             cmd_pl_reload,        1, -1, NULL,                 0, 0          },
 	{ "pl-rename",             cmd_pl_rename,        1, -1, NULL,                 0, 0          },
+	{ "pl-save",               cmd_pl_save,          0, 0,  NULL,                 0, 0          },
 	{ "pl-delete",             cmd_pl_delete,        1, 1,  NULL,                 0, 0          },
 	{ "push",                  cmd_push,             0, -1, expand_commands,      0, 0          },
 	{ "pwd",                   cmd_pwd,              0, 0,  NULL,                 0, 0          },

@@ -182,7 +182,16 @@ cmus_running = subprocess.run(["cmus-remote", "-Q"], capture_output=True).return
 if cmus_running:
     subprocess.Popen([os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "cmus-b2-now"), "--watch"], start_new_session=True,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def playlists():
+    """The phone's playlists as cmus playlists, both ways."""
+    if cmus_running:
+        subprocess.run([os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "cmus-b2-playlists")])
+
+
 if a.likes:
+    playlists()
     if likes_changed and cmus_running:
         subprocess.run(["cmus-remote", "-C", f"set lastfm_loved_file={likes_file}"], check=True)
     if ratings_changed and cmus_running:
@@ -217,3 +226,4 @@ if cmus_running:
     subprocess.run(["cmus-remote", "-C", f"set album_ratings_file={ratings_file}"], check=True)
 with open(built_file, "w") as f:
     f.write(catalog_stamp + "\n" + (cmus_pids[0] if cmus_running and cmus_pids else "") + "\n")
+playlists()

@@ -22,7 +22,7 @@ import sys
 
 import mutagen
 
-from cmus_b2 import REMOTE, option
+from cmus_b2 import REMOTE, cmus, option
 
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument("paths", nargs="+", help="pairs of an old and a new path under music/")
@@ -212,6 +212,8 @@ for name in os.listdir(playlists) if os.path.isdir(playlists) else []:
     if new_lines != lines:
         with open(os.path.join(playlists, name), "w", encoding="utf-8", errors="surrogateescape") as f:
             f.write("\n".join(new_lines) + "\n")
+        # a running cmus has its playlists in memory and saves them every minute (cmus-b2-playlists)
+        cmus("-C", f"pl-reload {name}")
 here = os.path.dirname(os.path.realpath(__file__))
 if subprocess.run([os.path.join(here, "cmus-b2")]).returncode:
     print("cmus-b2 failed: the cmus library is not refreshed, run contrib/cmus-b2 later")
