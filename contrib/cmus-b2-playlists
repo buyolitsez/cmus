@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""Keep the playlists of cmus and of b2-player (state/playlists.json in the bucket) the same.
+
+Each playlist of the phone is a cmus playlist of the same name (a "/" becomes "∕", a name taken twice gets
+" (2)"), with the tracks as contrib/cmus-b2 adds them to the library. Edits on either side since the last
+run are merged as the phone merges them (mergePlaylists of b2-player's core): a playlist changed on one
+side takes that side, also when it was deleted there; changed on both, it keeps the cmus name and order,
+minus the tracks the phone removed, plus the ones it added. Deleted on one side and edited on the other,
+it stays. Files that are not in the catalog stay in the cmus playlist and are not sent to the phone.
+
+The state of the last run is kept in ~/.cache/cmus-b2/playlists.json. Without it nothing is deleted:
+the first run joins playlists of the same name. Runs only while cmus does, as it keeps the playlists
+in memory (:pl-save and :pl-reload of this fork). contrib/cmus-b2 runs it every minute.
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+import unicodedata
+import uuid
+
+from cmus_b2 import OUT, REMOTE, catalog_tracks, cmus, key_of, query
+
+p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+p.add_argument("--dry-run", action="store_true", help="print what would change, change nothing")
+a = p.parse_args()
+
+q = query()
+if not q:
+    sys.exit()
+# a playlist still being read from its file would look emptied
+error = cmus("-C", "pl-save").strip()
+if error:
+    if not a.dry_run:
+        sys.exit(f"cmus did not save its playlists: {error}")
+    print(f"cmus did not save its playlists, the files may be older: {error}")
+roots = (q.get("set bucket_dir"), q.get("set download_dir"))
+pl_dir = os.path.join(os.environ.get("CMUS_HOME") or os.path.expanduser("~/.config/cmus"), "playlists")
+state_file = os.path.join(OUT, "playlists.json")
+now = int(time.time() * 1000)
+
+# the file cmus has for each track: the library cmus-b2 added
+files = {}
+with open(os.path.join(OUT, "library.m3u"), encoding="utf-8") as f:
+    for line in f:
+        name = line.split("\t", 1)[0]
+        files[key_of(name, roots)] = name
+file_of, id_of = {}, {}
+for tid, key, t, _ in catalog_tracks():
+    if key in files:
+        file_of[tid] = files[key]
+        id_of[key] = tid
+        # a CUE image split into tracks since
+        id_of.setdefault((os.path.dirname(t["path"]), t.get("track")), tid)
+
+
+def track_of(line):
+    """The catalog id of a playlist line: also old local copies (~/Music/Music/...) and names in NFD (macOS)."""
+    key = key_of(line, roots)
+    if key is None:
+        return None
+    path = unicodedata.normalize("NFC", key[0] if isinstance(key, tuple) else key)
+    while True:
+        tid = id_of.get((path, key[1]) if isinstance(key, tuple) else path)
+        if tid or "/" not in path:
+            return tid
+        path = path.split("/", 1)[1]
+
+r = subprocess.run(["rclone", "cat", f"{REMOTE}/state/playlists.json"], capture_output=True)
+if r.returncode:
+    sys.exit(f"state/playlists.json: {r.stderr.decode(errors='replace').strip()}")
+remote_json = json.loads(r.stdout)
+remote = remote_json.get("playlists", [])
+try:
+    with open(state_file, encoding="utf-8") as f:
+        state = json.load(f)
+except FileNotFoundError:
+    state = {"playlists": [], "files": {}}
+base = {pl["id"]: pl for pl in state["playlists"]}
+file_names = state["files"]  # playlist id -> cmus playlist name
+
+
+def read(name):
+    try:
+        with open(os.path.join(pl_dir, name), encoding="utf-8", errors="surrogateescape") as f:
+            return f.read().splitlines()
+    except FileNotFoundError:
+        return []
+
+
+# cmus's side, against the last run
+by_file = {n: i for i, n in file_names.items()}
+joined = set()
+local, extra = [], {}  # extra: lines of files that are not catalog tracks, by playlist id
+for name in sorted(os.listdir(pl_dir)):
+    lines = read(name)
+    pid = by_file.get(name)
+    if not pid:
+        # the first run joins a playlist of the same name; then a new one
+        pid = next((pl["id"] for pl in remote if pl["name"] == name and pl["id"] not in file_names
+                    and pl["id"] not in joined), None) or str(uuid.uuid4())
+        joined.add(pid)
+        if not lines and pid not in {pl["id"] for pl in remote}:
+            continue  # the empty "Default" cmus makes when there are no playlists
+    ids = [track_of(x) for x in lines]
+    tracks = [t for t in ids if t]
+    extra[pid] = [x for x, t in zip(lines, ids) if not t]
+    was = base.get(pid)
+    if was and file_names.get(pid) == name and [t for t in was["tracks"] if t in file_of] == tracks:
+        local.append(was)
+    else:
+        # tracks cmus can't show (not in the library now) are kept
+        kept = [t for t in was["tracks"] if t not in file_of] if was else []
+        local.append({"id": pid, "name": was["name"] if was and file_names.get(pid) == name else name,
+                      "tracks": tracks + [t for t in kept if t not in tracks], "updated": now})
+        file_names[pid] = name
+
+
+def merge(base, local, remote):
+    """mergePlaylists of b2-player's core."""
+    b, l, r = ({pl["id"]: pl for pl in x} for x in (base, local, remote))
+
+    def same(x, y):
+        return (x or {}).get("name") == (y or {}).get("name") and (x or {}).get("tracks") == (y or {}).get("tracks")
+
+    out = []
+    for pid in dict.fromkeys([pl["id"] for pl in remote] + [pl["id"] for pl in local]):  # in the phone's order
+        was, mine, theirs = b.get(pid), l.get(pid), r.get(pid)
+        if same(mine, was):
+            pl = theirs
+        elif same(theirs, was):
+            pl = mine
+        elif mine is None or theirs is None:
+            pl = mine or theirs
+        else:
+            before = (was or {}).get("tracks", [])
+            removed = set(before) - set(theirs["tracks"])
+            added = [t for t in theirs["tracks"] if t not in before and t not in mine["tracks"]]
+            pl = dict(mine, name=mine["name"] if mine["name"] != (was or {}).get("name") else theirs["name"],
+                      tracks=[t for t in mine["tracks"] if t not in removed] + added,
+                      updated=max(mine["updated"], theirs["updated"]))
+        if pl:
+            out.append(pl)
+    return out
+
+
+merged = merge(list(base.values()), local, remote)
+
+
+def titles(ids):
+    return ", ".join(os.path.basename(t) for t in ids[:5]) + (f" and {len(ids) - 5} more" if len(ids) > 5 else "")
+
+
+def diff(old, new, where):
+    o = {pl["id"]: pl for pl in old}
+    for pl in new:
+        was = o.pop(pl["id"], None)
+        if not was:
+            print(f"{where}: new playlist {pl['name']!r}, {len(pl['tracks'])} tracks")
+            continue
+        if was["name"] != pl["name"]:
+            print(f"{where}: {was['name']!r} renamed to {pl['name']!r}")
+        plus = [t for t in pl["tracks"] if t not in was["tracks"]]
+        minus = [t for t in was["tracks"] if t not in pl["tracks"]]
+        if plus:
+            print(f"{where}: {pl['name']!r} +{len(plus)}: {titles(plus)}")
+        if minus:
+            print(f"{where}: {pl['name']!r} -{len(minus)}: {titles(minus)}")
+        if not plus and not minus and was["tracks"] != pl["tracks"]:
+            print(f"{where}: {pl['name']!r} reordered")
+    for pl in o.values():
+        print(f"{where}: playlist {pl['name']!r} deleted, {len(pl['tracks'])} tracks")
+
+
+# the phone
+if merged != remote:
+    if a.dry_run:
+        diff(remote, merged, "phone")
+    else:
+        data = json.dumps(dict(remote_json, playlists=merged), ensure_ascii=False, indent=1).encode("utf-8")
+        subprocess.run(["rclone", "rcat", f"{REMOTE}/state/playlists.json"], input=data, check=True)
+
+# cmus: playlists new on the phone or renamed there get a file name
+merged_ids = {pl["id"] for pl in merged}
+named = {pl["id"] for pl in merged if pl["id"] not in file_names or (pl["id"] in base and base[pl["id"]]["name"] != pl["name"])}
+taken = {file_names[pid] for pid in merged_ids - named}
+for pl in merged:
+    if pl["id"] in named:
+        name = n = pl["name"].replace("/", "∕")
+        i = 1
+        while n in taken:
+            i += 1
+            n = f"{name} ({i})"
+        taken.add(n)
+        file_names[pl["id"]] = n
+for name in sorted(os.listdir(pl_dir)):
+    pid = by_file.get(name)
+    if pid and (pid not in merged_ids or file_names[pid] != name):
+        print(f"cmus: playlist {name!r} deleted") if a.dry_run else cmus("-C", f"pl-delete {name}")
+for pl in merged:
+    name = file_names[pl["id"]]
+    lines = [file_of[t] for t in pl["tracks"] if t in file_of] + extra.get(pl["id"], [])
+    old = read(name)
+    if lines == old and os.path.exists(os.path.join(pl_dir, name)):
+        continue
+    if a.dry_run:
+        print(f"cmus: {name!r} {len(old)} -> {len(lines)} tracks")
+        continue
+    path = os.path.join(pl_dir, name)
+    with open(path + ".tmp", "w", encoding="utf-8", errors="surrogateescape") as f:
+        f.write("".join(x + "\n" for x in lines))
+    os.replace(path + ".tmp", path)
+    cmus("-C", f"pl-reload {name}")
+
+if not a.dry_run:
+    with open(state_file + ".tmp", "w", encoding="utf-8") as f:
+        json.dump({"playlists": merged, "files": {pl["id"]: file_names[pl["id"]] for pl in merged}}, f, ensure_ascii=False)
+    os.replace(state_file + ".tmp", state_file)
