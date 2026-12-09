@@ -18,6 +18,7 @@ import os
 import subprocess
 import sys
 import time
+import unicodedata
 import uuid
 
 from cmus_b2 import OUT, REMOTE, catalog_tracks, cmus, key_of, query
@@ -47,10 +48,25 @@ with open(os.path.join(OUT, "library.m3u"), encoding="utf-8") as f:
         name = line.split("\t", 1)[0]
         files[key_of(name, roots)] = name
 file_of, id_of = {}, {}
-for tid, key, _, _ in catalog_tracks():
+for tid, key, t, _ in catalog_tracks():
     if key in files:
         file_of[tid] = files[key]
         id_of[key] = tid
+        # a CUE image split into tracks since
+        id_of.setdefault((os.path.dirname(t["path"]), t.get("track")), tid)
+
+
+def track_of(line):
+    """The catalog id of a playlist line: also old local copies (~/Music/Music/...) and names in NFD (macOS)."""
+    key = key_of(line, roots)
+    if key is None:
+        return None
+    path = unicodedata.normalize("NFC", key[0] if isinstance(key, tuple) else key)
+    while True:
+        tid = id_of.get((path, key[1]) if isinstance(key, tuple) else path)
+        if tid or "/" not in path:
+            return tid
+        path = path.split("/", 1)[1]
 
 r = subprocess.run(["rclone", "cat", f"{REMOTE}/state/playlists.json"], capture_output=True)
 if r.returncode:
@@ -88,9 +104,9 @@ for name in sorted(os.listdir(pl_dir)):
         joined.add(pid)
         if not lines and pid not in {pl["id"] for pl in remote}:
             continue  # the empty "Default" cmus makes when there are no playlists
-    keys = [key_of(x, roots) for x in lines]
-    tracks = [id_of[k] for k in keys if k in id_of]
-    extra[pid] = [x for x, k in zip(lines, keys) if k not in id_of]
+    ids = [track_of(x) for x in lines]
+    tracks = [t for t in ids if t]
+    extra[pid] = [x for x, t in zip(lines, ids) if not t]
     was = base.get(pid)
     if was and file_names.get(pid) == name and [t for t in was["tracks"] if t in file_of] == tracks:
         local.append(was)
