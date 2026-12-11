@@ -26,8 +26,8 @@ it from the bucket; an album that fails the check stays in the music folder, not
 re-encode (Opus about 130 kbit/s without Premium), tagged, with cover.jpg. The local copy is removed, kept (cmus plays it as
 downloaded) or you are asked, by the cmus option added_local_copy.
 
-B2 Player on the phone searches Soulseek and adds albums the same way through
-"cmus-b2-add --serve 5031" (contrib/cmus-b2-phone.service), over Tailscale.
+B2 Player on the phone searches Soulseek, or takes a .torrent opened or shared to it, and adds
+albums the same way through "cmus-b2-add --serve 5031" (contrib/cmus-b2-phone.service), over Tailscale.
 
 In cmus: ":bind common T shell footclient -N <repo>/contrib/cmus-b2-add" opens
 it in a new window. Needs python-libtorrent, python-anthropic, python-ytmusicapi, python-mutagen,
@@ -35,6 +35,7 @@ yt-dlp, mpv (to listen first) and ANTHROPIC_API_KEY
 (in the environment or as ANTHROPIC_API_KEY=... in ~/.config/cmus-b2/env).
 """
 import argparse
+import base64
 import concurrent.futures
 import curses
 import fcntl
@@ -48,6 +49,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 import urllib.error
@@ -846,11 +848,13 @@ def jobs_lines():
 
 
 def serve(port):
-    """--serve: the Soulseek search for B2 Player, which reaches it over Tailscale (contrib/cmus-b2-phone.service).
-    Answers only Tailscale addresses and this machine, in JSON:
+    """--serve: adding albums from B2 Player, which reaches it over Tailscale (contrib/cmus-b2-phone.service):
+    a Soulseek search or a .torrent sent from the phone. Answers only Tailscale addresses and this machine, in JSON:
       POST /search {query}                 -> {search, results: [{name, user, folder, kind, queue, files: [{rel, size}]}]}
+      POST /torrent {data}                 -> {torrent, name, files: [{index, path, size}]}, data is the .torrent in base64
       POST /plan {search, picks}           -> {plan, albums: [{name, target, note}]}, Claude's plan for the picked
                                               results (their indices); a skipped album has no target
+      POST /plan {torrent, picks}          -> the same for the picked files of the torrent (their indices)
       POST /plan {plan, feedback}          -> the plan again, changed as asked in words
       POST /start {plan}                   -> {}: downloads and adds the albums in the background, as the window does
       GET /jobs                            -> {jobs: [{source, albums, status}]}, the downloads of the last hour
@@ -861,7 +865,7 @@ def serve(port):
 
     signal.signal(signal.SIGCHLD, signal.SIG_IGN)  # the background downloads end without waiting for them
     tailnet = ipaddress.ip_network("100.64.0.0/10")
-    searches, plans, lock = {}, {}, threading.Lock()  # the last few of each
+    searches, torrents, plans, lock = {}, {}, {}, threading.Lock()  # the last few of each
 
     def remember(store, value):
         with lock:
@@ -881,10 +885,24 @@ def serve(port):
             return {"search": remember(searches, found), "results": [
                 {**{k: x[k] for k in ("name", "user", "folder", "kind", "queue")},
                  "files": [{"rel": f["rel"], "size": f["size"]} for f in x["files"]]} for x in found]}
+        if path == "/torrent":
+            data = base64.b64decode(body["data"])
+            try:
+                info = lt.torrent_info(lt.bdecode(data))
+            except Exception:
+                raise ValueError("Not a .torrent file")
+            return {"torrent": remember(torrents, data), "name": info.name(),
+                    "files": [{"index": i, "path": f, "size": n} for i, f, n in torrent_files(info)]}
         if path == "/plan":
             if "feedback" in body:
                 p = plans[body["plan"]]
                 p["messages"].append({"role": "user", "content": body["feedback"]})
+            elif "torrent" in body:
+                data = torrents[body["torrent"]]
+                info = lt.torrent_info(lt.bdecode(data))
+                albums = torrent_albums(info, body["picks"])
+                p = {"torrent": data, "albums": albums,
+                     "messages": [{"role": "user", "content": plan_prompt(*torrent_listing(info, albums))}]}
             else:
                 picked = {x["name"]: x for x in (searches[body["search"]][i] for i in body["picks"])}
                 p = {"picked": picked, "messages": [{"role": "user", "content": plan_prompt(
@@ -896,8 +914,16 @@ def serve(port):
             p = plans.pop(body["plan"])
             if not p["plan"]:
                 raise ValueError("Nothing to add")
+            keep = option("added_local_copy") or "delete"
+            if "torrent" in p:  # start_job copies the file to the job
+                with tempfile.NamedTemporaryFile(suffix=".torrent") as f:
+                    f.write(p["torrent"])
+                    f.flush()
+                    start_job("Torrent", [{"target": target, "src": src, "files": p["albums"][src]}
+                                          for src, target in p["plan"].items()], tag=False, keep=keep, torrent=f.name)
+                return {}
             start_job("Soulseek", [{"target": target, "user": p["picked"][name]["user"], "files": p["picked"][name]["files"]}
-                                   for name, target in p["plan"].items()], tag=False, keep=option("added_local_copy") or "delete")
+                                   for name, target in p["plan"].items()], tag=False, keep=keep)
             return {}
         raise LookupError(path)
 
@@ -927,17 +953,17 @@ def serve(port):
     ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
 
 
-def add_torrent(path):
-    """Adds albums from a torrent in the background. Returns None if nothing was added."""
-    info = lt.torrent_info(path)
+def torrent_files(info):
+    """The torrent's files as (index, path, size), without the padding files."""
     fs = info.layout()
-    print(f"Torrent: {os.path.basename(path)}")
+    return [(i, fs.file_path(i), fs.file_size(i)) for i in range(fs.num_files())
+            if not fs.file_flags(i) & lt.file_storage.flag_pad_file]
 
-    picked = curses.wrapper(pick, info.name(), [(i, fs.file_path(i), fs.file_size(i)) for i in range(fs.num_files())
-                                                if not fs.file_flags(i) & lt.file_storage.flag_pad_file])
-    if not picked:
-        return None
-    albums = {}  # album folder in the torrent -> indices of its picked files (all files below it)
+
+def torrent_albums(info, picked):
+    """The album folders in the torrent (a path in it, "" for its root) -> the indices of the picked files below each."""
+    fs = info.layout()
+    albums = {}
     for i in picked:
         if os.path.splitext(fs.file_path(i))[1].lower() in AUDIO_EXT:
             albums.setdefault(album_of(fs.file_path(i)), [])
@@ -950,10 +976,25 @@ def add_torrent(path):
             albums[src].append(i)
     if not albums:
         raise ValueError("No audio files picked")
-    chosen = sorted(albums)
+    return albums
 
-    plan = plan_albums(f'the torrent "{info.name()}"',
-                       {src: [os.path.relpath(fs.file_path(i), src or ".") for i in albums[src]] for src in chosen})
+
+def torrent_listing(info, albums):
+    """What plan_prompt takes: where the albums are from and their file names."""
+    fs = info.layout()
+    return f'the torrent "{info.name()}"', {src: [os.path.relpath(fs.file_path(i), src or ".") for i in albums[src]]
+                                            for src in sorted(albums)}
+
+
+def add_torrent(path):
+    """Adds albums from a torrent in the background. Returns None if nothing was added."""
+    info = lt.torrent_info(path)
+    print(f"Torrent: {os.path.basename(path)}")
+    picked = curses.wrapper(pick, info.name(), torrent_files(info))
+    if not picked:
+        return None
+    albums = torrent_albums(info, picked)
+    plan = plan_albums(*torrent_listing(info, albums))
     if not plan:
         return None
     start_job("Torrent", [{"target": target, "src": src, "files": albums[src]} for src, target in plan.items()],
