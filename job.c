@@ -520,6 +520,13 @@ static void do_update_job(void *data)
 		int rc;
 
 		rc = stat(ti->filename, &s);
+		/* a cue track has no file to stat: keep it unless forced,
+		 * re-reading it opens the whole (possibly remote) image */
+		if (rc && is_cue_url(ti->filename) && !d->force && ti->duration) {
+			track_info_unref(ti);
+			d->ti[i] = NULL;
+			continue;
+		}
 		if (rc || d->force || ti->mtime != s.st_mtime || ti->duration == 0) {
 			kind[i] = UPDATE_NONE;
 			if (!is_cue_url(ti->filename) && rc)
