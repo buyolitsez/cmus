@@ -739,6 +739,24 @@ def check_album(folder, remove=True):
     return problems, [f"{os.path.basename(folder)}: {', '.join(notes)}"] if notes else []
 
 
+def to_flac(folder):
+    """APE and WavPack to FLAC, without loss: the phone's player reads neither. A CUE sheet needs no change, the
+    catalog matches it to the folder's only audio file whatever its name. A file ffmpeg cannot read stays as it is."""
+    for root, _, files in os.walk(folder):
+        for name in files:
+            stem, ext = os.path.splitext(name)
+            if ext.lower() in {".ape", ".wv"}:
+                src, dst = os.path.join(root, name), os.path.join(root, stem + ".flac")
+                say(f"converting {name} to FLAC")
+                if subprocess.run(["nice", "ffmpeg", "-nostdin", "-v", "error", "-y", "-i", src, "-map", "0:a",
+                                   "-c:a", "flac", dst], capture_output=True).returncode:
+                    print(f"\n{name}: not converted to FLAC")
+                    if os.path.exists(dst):
+                        os.remove(dst)
+                else:
+                    os.remove(src)
+
+
 def discard(folder):
     """Removes an album that will not be added, and the folders above it that it leaves empty."""
     shutil.rmtree(folder, ignore_errors=True)
@@ -784,6 +802,7 @@ def run_job(d):
                     skipped.append(f"{os.path.basename(x['target'])} ({len(failed)} files did not download"
                                    + (f": {reason}" if reason else "") + ")")
                     continue
+            to_flac(folder)  # a torrent's APE is then not seeded, as with any file changed in the library
             problems, ns = check_album(folder, remove=not torrent)  # a torrent's files are seeded as they are
             if problems:
                 if not torrent:
