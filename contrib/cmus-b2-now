@@ -42,8 +42,10 @@ SHARED = os.path.join(OUT, "now-playing-shared.json")
 RESUMED = os.path.join(OUT, "now-playing-resumed.json")
 # there while --to-phone writes: asks the phone to play on
 TO_PHONE = os.path.join(OUT, "now-playing-to-phone")
-# the device cmus took the queue over from on its ask: the play written then has it stop
+# the device cmus took the queue over from on its ask, and the file it plays: each play of that file written has it stop
 FROM = os.path.join(OUT, "now-playing-from")
+# there while resume() starts a track and seeks: the play cmus reports before the seek is not written
+RESUMING = os.path.join(OUT, "now-playing-resuming")
 # there while the watcher pauses cmus for the device that took over: that pause is not written over its play
 QUIET = os.path.join(OUT, "now-playing-quiet")
 QUEUE_MAX, PAST_MAX = 200, 100  # as in the app
@@ -211,6 +213,12 @@ def take(path):
         return None
 
 
+def wrote_last(h):
+    """This computer wrote the file last, or it was asked to play or pause there: a pause here is news.
+    After another device wrote, that one is the device in use, and a pause here would hide that it plays."""
+    return not h or h["device"] == DEVICE or h.get("to") == DEVICE
+
+
 def hook(args):
     """status_display_program: on play of the paused track go on with what the phone played later,
     write on play and on pause or stop after playing; the watcher tells about the phone."""
@@ -233,14 +241,25 @@ def hook(args):
     q = query()
     file = q.get("file", "")
     to_phone = take(TO_PHONE) is not None
-    frm = take(FROM) if status == "playing" else None
-    quiet = take(QUIET) is not None and status != "playing"
+    # Kept while the file it came with plays: the device it names stops on whichever write of that play it sees first.
+    frm = None
+    try:
+        with open(FROM) as f:
+            frm, _, frm_file = f.read().partition("\n")
+        if status != "playing" or frm_file != file:
+            frm = None
+            os.remove(FROM)
+    except FileNotFoundError:
+        pass
+    quiet = status != "playing" and take(QUIET) is not None
+    # still seeking: the right spot is written once the seek is done
+    resuming = status == "playing" and os.path.exists(RESUMING) and time.time() - os.path.getmtime(RESUMING) < 30
     with open(STATE, "w") as f:
         f.write(f"{pid} {status} {file}\n")
     # The next track began while the phone took over from here, before the watcher saw it: pause instead of writing over that.
     if status == "playing" and prev_pid == pid and prev_status == "playing" and taken_over(fetch(), prev_time):
         open(QUIET, "w").close()
-        cmus("-C", "player-pause")
+        cmus("-C", "player-pause-playback")
         return
     # Play on the track cmus stood paused on, not a newly chosen one: the phone's queue, when it played later, goes on.
     # Only a file written after the pause: an older one is what the phone played before, still there when this
@@ -255,7 +274,8 @@ def hook(args):
         tracks = list(catalog_tracks()) if key else []
         tid, t = next(((tid, t) for tid, k, t, _ in tracks if k == key), (None, None))
         listen(tid, t and t["duration"], status == "playing")
-        if tid and not quiet:
+        # a plain pause after another device wrote (it took over from here) is not written over its play
+        if tid and not quiet and not resuming and (status == "playing" or to_phone or wrote_last(fetch())):
             if status == "playing":
                 leave_resumed(tid, file)
             roots = (q.get("set bucket_dir"), q.get("set download_dir"))
@@ -301,19 +321,18 @@ def watch():
             sent = h["time"]
             if h.get("action") == "pause":
                 if status == "playing":
-                    cmus("-C", "player-pause")
-            elif resume(h) == 0:
-                # Played on from another device: written again from the spot it went to, so that one stops.
-                if status != "playing":
-                    with open(FROM, "w") as f:
-                        f.write(h.get("from") or h["device"])
-                hook(["status", "playing"])
-                continue
+                    cmus("-C", "player-pause-playback")
+            else:
+                # Played on from another device: each write of this play names it, so that one stops.
+                frm = h.get("from") or h["device"] if status != "playing" else None
+                if resume(h, frm=frm) == 0:
+                    hook(["status", "playing"])
+                    continue
         if status == "playing":
             # played on from here since cmus started playing: the phone plays now
             if taken_over(h, os.path.getmtime(STATE) * 1000):
                 open(QUIET, "w").close()
-                cmus("-C", "player-pause")
+                cmus("-C", "player-pause-playback")
             shown = None
             time.sleep(2)
             continue
@@ -362,7 +381,7 @@ def file_of(key, bucket, download):
     return local if local and os.path.exists(local) else os.path.join(bucket, key)
 
 
-def resume(h, skip_finished=False):
+def resume(h, skip_finished=False, frm=None):
     if not h:
         cmus("-C", "echo Nothing to continue")
         return 1
@@ -378,15 +397,22 @@ def resume(h, skip_finished=False):
         return 1
     save_shared(h.get("past", []) + h.get("queue", [h["track"]]))
     filename = file_of(key, bucket, download)
+    if frm:
+        with open(FROM, "w") as f:
+            f.write(f"{frm}\n{filename}")
     position = position_now(h, t["duration"])
-    cmus("-C", f"player-play {filename}")
-    # over the rclone mount the file takes a moment to open, and a seek before that is lost
-    for _ in range(100):
-        q = query()
-        if q.get("status") == "playing" and q.get("file") == filename:
-            break
-        time.sleep(0.1)
-    cmus("-C", f"seek {int(position)}")
+    open(RESUMING, "w").close()
+    try:
+        cmus("-C", f"player-play {filename}")
+        # over the rclone mount the file takes a moment to open, and a seek before that is lost
+        for _ in range(100):
+            q = query()
+            if q.get("status") == "playing" and q.get("file") == filename:
+                break
+            time.sleep(0.1)
+        cmus("-C", f"seek {int(position)}")
+    finally:
+        os.remove(RESUMING)
     # The rest of the queue goes into the play queue. cmus goes on with the album after it anyway,
     # so the album's own continuation is left out.
     rest = [i for i in h.get("queue", [])[1:] if i in by_id]
