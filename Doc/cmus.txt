@@ -81,8 +81,9 @@ Lyrics view (8)
 	(lines starting with [mm:ss.xx]) the line being sung is highlighted.
 
 Torrents view (9)
-	Torrents and their seeding, printed by *torrents_program* (see
-	contrib/cmus-b2-seed). *a* adds a torrent, *space* turns seeding on or
+	Downloads started from contrib/cmus-b2-add (torrents, YouTube Music,
+	Soulseek) with their progress, then torrents and their seeding, printed by
+	*torrents_program* (see contrib/cmus-b2-seed). *a* adds a torrent, *space* turns seeding on or
 	off, *D* removes the torrent from the list. Refreshes every few seconds.
 
 @h1 COMMAND LINE

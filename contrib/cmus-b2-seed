@@ -2,7 +2,7 @@
 """Seed the torrents added by cmus-b2-add from the rclone mount of the bucket.
 
   cmus-b2-seed run                    # the service, see contrib/cmus-b2-seed.service
-  cmus-b2-seed status                 # lines for the Torrents view of cmus (view 9)
+  cmus-b2-seed status                 # lines for the Torrents view of cmus (view 9), the downloads of cmus-b2-add first
   cmus-b2-seed new                    # cmus-b2-add in a new window ($CMUS_B2_TERMINAL, footclient -N)
   cmus-b2-seed toggle HASH            # seeding on or off
   cmus-b2-seed remove HASH            # forget the torrent (the music stays)
@@ -34,6 +34,8 @@ import unicodedata
 import urllib.request
 
 import libtorrent as lt
+
+from cmus_b2 import jobs
 
 DATA = os.path.expanduser("~/.local/share/cmus-b2/seed")
 TORRENTS = os.path.join(DATA, "torrents.json")  # written by the commands, read by the service
@@ -199,6 +201,12 @@ def columns(rows, gap="   "):
 
 
 def status(_=""):
+    downloads = jobs()  # running and of the last hour
+    if downloads:
+        print("\tDownloads")
+        for source, targets, st in downloads:
+            print(f"\t{source}: {', '.join(t.split('/', 1)[-1] for t in targets)}  ·  {st}")  # without the genre
+        print("\t\n\t\n\tTorrents")
     torrents, stats = load(TORRENTS, {}), load(STATS, {})
     live = stats.get("torrents", {})
     running = time.time() - stats.get("time", 0) < 30
