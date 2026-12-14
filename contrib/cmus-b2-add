@@ -17,8 +17,8 @@ Shows the torrent's folders and files (or the albums found and their tracks) as 
 Claude where each one goes in the music folder (next to the artist's albums if
 the artist is there, otherwise a new path in the same genre/artist/album
 layout); you answer in words or with paths until you accept. Albums from YouTube
-Music and Soulseek then download and get added in the background, shown at the
-top of the first screen, while you search for more (what to do with Picard and
+Music and Soulseek then download and get added in the background, shown in the
+Torrents view of cmus (9), while you search for more or close the window (what to do with Picard and
 the local copy is asked before). A torrent goes the same way: only the marked files download in the
 background, then are tagged in MusicBrainz Picard if asked, uploaded with sync-music.sh, the catalog is
 republished, the cmus library refreshed and the torrent handed to cmus-b2-seed, which seeds
@@ -60,8 +60,8 @@ import urllib.request
 import anthropic
 import libtorrent as lt
 
-from cmus_b2 import BANDS, REMOTE, analyze, aucdtect, aucdtect_exe, aucdtect_verdict, cmus, load_env, lossy_cut, option, pick, \
-    picard, size
+from cmus_b2 import BANDS, JOBS, REMOTE, analyze, aucdtect, aucdtect_exe, aucdtect_verdict, clean_partial, cmus, jobs, \
+    load_env, lossy_cut, option, pick, picard, size
 
 AUDIO_EXT = {".flac", ".mp3", ".m4a", ".ogg", ".opus", ".wav", ".ape", ".wv", ".aac"}
 COVER_EXT = {".jpg", ".jpeg", ".png"}
@@ -84,7 +84,6 @@ tools = os.path.expanduser(a.tools)
 cache = os.path.expanduser("~/.cache/cmus-b2")
 SLSKD = "http://127.0.0.1:5030/api/v0/"
 SLSKD_ENV = os.path.expanduser("~/.config/cmus-b2/slskd.env")  # the Soulseek account
-JOBS = os.path.join(cache, "jobs")  # a folder per background download: job.json, pid, status, log
 job_status = None  # the status file, in a background download
 os.environ.setdefault("ESCDELAY", "25")  # Esc quits at once
 
@@ -103,6 +102,13 @@ def say(text):
             f.write(text.strip())
         os.replace(job_status + ".tmp", job_status)
     print(f"\r\x1b[K{text}", end="", flush=True)  # clears what a longer line left
+
+
+def filling(*paths):
+    """What a background download is filling now: clean_partial removes it if the download fails or is stopped."""
+    if job_status:
+        with open(os.path.join(os.path.dirname(job_status), "partial"), "w", encoding="utf-8") as f:
+            f.write("".join(p + "\n" for p in paths))
 
 
 def album_of(path):
@@ -280,16 +286,12 @@ def source(scr, torrent, error, where):
     """First screen: Enter takes the torrent, or type a search or link; Tab switches the search between
     YouTube Music and Soulseek. Returns where to search and the text typed ("" for the torrent), or None to quit."""
     curses.use_default_colors()
-    scr.timeout(1000)  # the downloads above change
     text = ""
     while True:
         h, w = scr.getmaxyx()
         scr.erase()
         scr.addnstr(0, 0, "Add music", w - 1, curses.A_BOLD)
-        jobs = jobs_lines()[-max(0, h - 10):]
-        for y, line in enumerate(jobs, 1):
-            scr.addnstr(y, 0, line, w - 1)
-        top = len(jobs) + 1 if jobs else 0
+        top = 0
         scr.addnstr(top + 2, 0, f"Enter: torrent {os.path.basename(torrent)}" if torrent else "No .torrent with music in ~/Downloads",
                     w - 1, 0 if torrent else curses.A_DIM)
         hint = 'an artist, "artist album" or a link' if where == "YouTube Music" else '"artist album"'
@@ -299,10 +301,7 @@ def source(scr, torrent, error, where):
         scr.addnstr(h - 1, 0, "Enter search (the torrent if empty)  Tab YouTube Music / Soulseek  Esc quit", w - 1, curses.A_DIM)
         scr.addnstr(top + 5, 0, "> " + text[-(w - 4):], w - 1)
         curses.curs_set(1)
-        try:
-            k = scr.get_wch()
-        except curses.error:  # a second without a key
-            continue
+        k = scr.get_wch()
         if k == "\x1b":
             return None
         elif k in ("\n", "\r", curses.KEY_ENTER):
@@ -569,6 +568,8 @@ def slsk_download(user, files, folder):
             batches.add(r["batch"]["id"])
             failed.update(x["filename"] for x in r["failures"])
 
+    staged = os.path.join(slskd("options")["directories"]["downloads"], tag)
+    filling(staged, folder)
     enqueue(files)
     by_name, total, ok = {f["filename"]: f for f in files}, sum(f["size"] for f in files), set()
     while len(ok) + len(failed) < len(files):
@@ -597,7 +598,6 @@ def slsk_download(user, files, folder):
         say(f"{len(ok) + len(failed)}/{len(files)} files  {size(sum(t['bytesTransferred'] for t in ts))} of {size(total)}"
             f"  {rate / 2**20:.1f} MB/s" + (f"  queued {queued}" if queued else ""))
     print()
-    staged = os.path.join(slskd("options")["directories"]["downloads"], tag)
     if os.path.isdir(staged):
         os.makedirs(os.path.dirname(folder), exist_ok=True)
         shutil.move(staged, folder)
@@ -640,7 +640,7 @@ def start_job(where, albums, tag=None, keep=None, torrent=None):
     if torrent:
         shutil.copy(torrent, os.path.join(d, "job.torrent"))
     with open(os.path.join(d, "job.json"), "w", encoding="utf-8") as f:
-        json.dump({"source": where, "albums": albums, "tag": tag, "local_copy": keep}, f, ensure_ascii=False)
+        json.dump({"source": where, "albums": albums, "tag": tag, "local_copy": keep, "music": music}, f, ensure_ascii=False)
     with open(os.path.join(d, "status"), "w") as f:
         f.write("starting")
     with open(os.path.join(d, "log"), "w") as log:
@@ -763,6 +763,7 @@ def run_job(d):
         if torrent:
             incoming = os.path.join(cache, "incoming", str(torrent.info_hashes().get_best()))
             print(f"Downloading {torrent.name()}")
+            filling(incoming, incoming + ".resume")
             download(torrent, [i for x in job["albums"] for i in x["files"]], incoming, incoming + ".resume")
         for x in job["albums"]:
             folder = os.path.join(music, x["target"])
@@ -775,9 +776,12 @@ def run_job(d):
                     os.makedirs(folder)
                     shutil.move(os.path.join(incoming, torrent.layout().file_path(0)), folder)
             elif job["source"] == "YouTube Music":
+                filling(folder)
                 yt_download(x["album"], x["tracks"], folder)
+                filling()
             else:
                 failed, reason = slsk_download(x["user"], x["files"], folder)
+                filling()
                 if failed:
                     print("\nNot downloaded:\n  " + "\n  ".join(failed))
                     discard(folder)
@@ -804,47 +808,13 @@ def run_job(d):
         if torrent:  # the files not picked or not added
             shutil.rmtree(incoming, ignore_errors=True)
             os.remove(incoming + ".resume")
+            filling()
         say(("done" + (", skipped: " + ", ".join(skipped) if skipped else "") if plan else
              "error: skipped " + ", ".join(skipped)) + "".join(f"; {n}" for n in notes))
     except Exception as e:
         traceback.print_exc()
+        clean_partial(d, music)
         say(f"error: {e} (log: {d}/log)")
-
-
-def jobs():
-    """The background downloads, running ones and those that ended in the last hour: (source, album folders, status)."""
-    out = []
-    def started(d):  # job.json is written once; the folder's own time changes with every file the job writes
-        try:
-            return os.path.getmtime(os.path.join(d, "job.json"))
-        except OSError:
-            return 0
-
-    for d in sorted(glob.glob(os.path.join(JOBS, "*/")), key=started):
-        try:
-            job = json.load(open(os.path.join(d, "job.json"), encoding="utf-8"))
-            status, ended = open(os.path.join(d, "status"), encoding="utf-8").read(), os.path.getmtime(os.path.join(d, "status"))
-            pid = int(open(os.path.join(d, "pid")).read()) if os.path.exists(os.path.join(d, "pid")) else None
-        except (OSError, ValueError):
-            continue
-        if status.startswith(("done", "error")):
-            if time.time() - ended > 86400:
-                shutil.rmtree(d, ignore_errors=True)
-            if time.time() - ended > 3600:
-                continue
-        elif pid:
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                status = f"stopped (log: {d}log)"
-        out.append((job["source"], [x["target"] for x in job["albums"]], status))
-    return out
-
-
-def jobs_lines():
-    """The background downloads for the first screen."""
-    return [f"{source}: {', '.join(t.split('/', 1)[-1] for t in targets)}  ·  {status}"  # without the genre
-            for source, targets, status in jobs()]
 
 
 def serve(port):
@@ -1043,7 +1013,7 @@ def main():
         return serve(a.serve)
     if a.torrent:
         if add_torrent(a.torrent):
-            print(f"Downloading in the background, see {JOBS}")
+            print("Downloading in the background, see the Torrents view of cmus (9)")
         return
     torrent, error, where = newest_music_torrent(), "", "YouTube Music"
     while True:
@@ -1054,7 +1024,7 @@ def main():
         try:
             started = add_torrent(torrent) if not query else \
                 add_youtube(query) if where == "YouTube Music" else add_soulseek(query)
-            error = "Downloading in the background, see above; search for more" if started else ""
+            error = "Downloading in the background, see the Torrents view of cmus (9); search for more" if started else ""
         except ValueError as e:  # nothing found: say so and ask again
             error = str(e)
 

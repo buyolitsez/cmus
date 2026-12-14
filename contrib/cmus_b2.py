@@ -1,5 +1,6 @@
 """Helpers shared by the cmus-b2-* scripts: cmus-remote, the bucket and the catalog as contrib/cmus-b2 adds it."""
 import curses
+import glob
 import gzip
 import json
 import os
@@ -8,9 +9,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 REMOTE = "b2music:buyolitsez-music"
 OUT = os.path.expanduser("~/.cache/cmus-b2")
+JOBS = os.path.join(OUT, "jobs")  # a folder per background download of cmus-b2-add: job.json, pid, status, log, partial
 
 
 def cmus(*cmd):
@@ -103,6 +106,61 @@ def load_env():
             k, _, v = line.strip().partition("=")
             if k and not k.startswith("#"):
                 os.environ.setdefault(k, v.strip().strip("'\""))
+
+
+def clean_partial(d, music):
+    """Removes what a failed or stopped download left half done, as its file partial lists it: album folders
+    (with the artist and genre folders they leave empty in music) and downloads not moved to the music folder yet."""
+    try:
+        with open(os.path.join(d, "partial"), encoding="utf-8") as f:
+            paths = f.read().splitlines()
+        os.remove(os.path.join(d, "partial"))  # once, if two look at the job at the same time
+    except OSError:
+        return
+    for p in paths:
+        if os.path.isdir(p):
+            shutil.rmtree(p, ignore_errors=True)
+        elif os.path.exists(p):
+            os.remove(p)
+        p = os.path.dirname(p)
+        while p.startswith(music + os.sep) and os.path.isdir(p) and not os.listdir(p):
+            os.rmdir(p)
+            p = os.path.dirname(p)
+
+
+def jobs():
+    """The background downloads, running ones and those that ended in the last hour: (source, album folders, status).
+    A download whose process is gone without an end (a reboot) is cleaned up and shown as stopped."""
+    out = []
+
+    def started(d):  # job.json is written once; the folder's own time changes with every file the job writes
+        try:
+            return os.path.getmtime(os.path.join(d, "job.json"))
+        except OSError:
+            return 0
+
+    for d in sorted(glob.glob(os.path.join(JOBS, "*/")), key=started):
+        try:
+            job = json.load(open(os.path.join(d, "job.json"), encoding="utf-8"))
+            status, ended = open(os.path.join(d, "status"), encoding="utf-8").read(), os.path.getmtime(os.path.join(d, "status"))
+            pid = int(open(os.path.join(d, "pid")).read()) if os.path.exists(os.path.join(d, "pid")) else None
+        except (OSError, ValueError):
+            continue
+        if status.startswith(("done", "error", "stopped")):
+            if time.time() - ended > 86400:
+                shutil.rmtree(d, ignore_errors=True)
+            if time.time() - ended > 3600:
+                continue
+        elif pid:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                status = f"stopped (log: {d}log)"
+                clean_partial(d, job.get("music", ""))
+                with open(os.path.join(d, "status"), "w", encoding="utf-8") as f:
+                    f.write(status)
+        out.append((job["source"], [x["target"] for x in job["albums"]], status))
+    return out
 
 
 BANDS = 500  # Hz: the spectrum of a track is kept in bands this wide
