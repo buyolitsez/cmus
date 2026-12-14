@@ -793,7 +793,7 @@ def run_job(d):
                 if not torrent:
                     discard(folder)
                 skipped.append(f"{os.path.basename(x['target'])} ({problems[0]}"
-                               + (f", kept in {folder}" if torrent else "") + ")")
+                               + (f"; its files are left in {folder}, not uploaded" if torrent else "") + ")")
                 continue
             notes += ns
             plan[x["target"]] = x["target"]
@@ -809,8 +809,8 @@ def run_job(d):
             shutil.rmtree(incoming, ignore_errors=True)
             os.remove(incoming + ".resume")
             filling()
-        say(("done" + (", skipped: " + ", ".join(skipped) if skipped else "") if plan else
-             "error: skipped " + ", ".join(skipped)) + "".join(f"; {n}" for n in notes))
+        say(("done" + (", not added: " + ", ".join(skipped) if skipped else "") if plan else
+             "error, not added: " + ", ".join(skipped)) + "".join(f"; {n}" for n in notes))
     except Exception as e:
         traceback.print_exc()
         clean_partial(d, music)
@@ -847,7 +847,7 @@ def serve(port):
 
     def answer(path, body):
         if path == "/jobs":
-            return {"jobs": [{"source": s, "albums": t, "status": st} for s, t, st in jobs()]}
+            return {"jobs": [{"source": s, "albums": t, "status": st} for _, s, t, st in jobs()]}
         if path == "/search":
             if not os.path.exists(SLSKD_ENV):
                 raise RuntimeError("No Soulseek account yet: search Soulseek in cmus once (T, then Tab)")

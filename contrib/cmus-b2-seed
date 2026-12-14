@@ -6,6 +6,7 @@
   cmus-b2-seed new                    # cmus-b2-add in a new window ($CMUS_B2_TERMINAL, footclient -N)
   cmus-b2-seed toggle HASH            # seeding on or off
   cmus-b2-seed remove HASH            # forget the torrent (the music stays)
+  cmus-b2-seed remove job:FOLDER      # hide a download that ended, removing what it left half done
   cmus-b2-seed add FILE.torrent MAP.json [RESUME]   # MAP: {"file index": "path in the bucket's music/"}
 
 Nothing is downloaded: only the files of the torrent that are in the library are
@@ -35,7 +36,7 @@ import urllib.request
 
 import libtorrent as lt
 
-from cmus_b2 import jobs
+from cmus_b2 import dismiss, jobs
 
 DATA = os.path.expanduser("~/.local/share/cmus-b2/seed")
 TORRENTS = os.path.join(DATA, "torrents.json")  # written by the commands, read by the service
@@ -164,6 +165,10 @@ def toggle(h=""):
 
 
 def remove(h=""):
+    if h.startswith("job:"):
+        if not dismiss(h[4:]):
+            cmus_echo("Still downloading")
+        return
     torrents = load(TORRENTS, {})
     if h not in torrents:
         return
@@ -204,8 +209,10 @@ def status(_=""):
     downloads = jobs()  # running and of the last hour
     if downloads:
         print("\tDownloads")
-        for source, targets, st in downloads:
-            print(f"\t{source}: {', '.join(t.split('/', 1)[-1] for t in targets)}  ·  {st}")  # without the genre
+        for d, source, targets, st in downloads:
+            if st.startswith(("done", "error", "stopped")):
+                st += "  ·  D hides"
+            print(f"job:{d}\t{source}: {', '.join(t.split('/', 1)[-1] for t in targets)}  ·  {st}")  # without the genre
         print("\t\n\t\n\tTorrents")
     torrents, stats = load(TORRENTS, {}), load(STATS, {})
     live = stats.get("torrents", {})

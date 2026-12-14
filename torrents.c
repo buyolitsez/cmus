@@ -76,14 +76,53 @@ static char *run_program(const char *action, const char *id)
 	return spawn_output(argv);
 }
 
+/* position of the line an iter points to, -1 if none */
+static int line_nr(struct iter *iter)
+{
+	struct torrent_line *l;
+	int nr = 0;
+
+	list_for_each_entry(l, &torrents_head, node) {
+		if (l == iter->data1)
+			return nr;
+		nr++;
+	}
+	return -1;
+}
+
+/* the nr-th line, or the last one */
+static struct torrent_line *nth_line(int nr)
+{
+	struct torrent_line *l, *last = NULL;
+
+	list_for_each_entry(l, &torrents_head, node) {
+		if (nr-- == 0)
+			return l;
+		last = l;
+	}
+	return last;
+}
+
+static void set_iter(struct iter *iter, struct torrent_line *l)
+{
+	iter->data0 = &torrents_head;
+	iter->data1 = l;
+	iter->data2 = NULL;
+}
+
 static void parse(const char *buf)
 {
 	char *sel_id = NULL;
 	struct torrent_line *l, *sel = NULL;
 	struct iter iter;
+	int sel_nr = -1, top_nr = -1;
 
-	if (window_get_sel(torrents_win, &iter))
+	if (window_get_sel(torrents_win, &iter)) {
 		sel_id = xstrdup(iter_to_torrent_line(&iter)->id);
+		sel_nr = line_nr(&iter);
+	}
+	if (window_get_top(torrents_win, &iter))
+		top_nr = line_nr(&iter);
 	clear();
 	while (*buf) {
 		const char *eol = strchr(buf, '\n');
@@ -101,11 +140,14 @@ static void parse(const char *buf)
 		buf = *eol ? eol + 1 : eol;
 	}
 	window_set_contents(torrents_win, &torrents_head);
-	/* keep the selection on the same torrent */
+	/* keep the scroll and the selection on the same torrent, or on the same row
+	 * for lines without an id, so a refresh does not jump to the top */
+	if (!sel && sel_nr >= 0)
+		sel = nth_line(sel_nr);
+	if (sel && sel != nth_line(0) && top_nr > 0 && (l = nth_line(top_nr)))
+		set_iter(&torrents_win->top, l);
 	if (sel) {
-		iter.data0 = &torrents_head;
-		iter.data1 = sel;
-		iter.data2 = NULL;
+		set_iter(&iter, sel);
 		window_set_sel(torrents_win, &iter);
 	}
 	free(sel_id);

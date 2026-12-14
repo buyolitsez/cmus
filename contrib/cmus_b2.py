@@ -129,7 +129,7 @@ def clean_partial(d, music):
 
 
 def jobs():
-    """The background downloads, running ones and those that ended in the last hour: (source, album folders, status).
+    """The background downloads, running ones and those that ended in the last hour: (folder, source, album folders, status).
     A download whose process is gone without an end (a reboot) is cleaned up and shown as stopped."""
     out = []
 
@@ -155,12 +155,30 @@ def jobs():
             try:
                 os.kill(pid, 0)
             except ProcessLookupError:
-                status = f"stopped (log: {d}log)"
+                status = f"stopped: the download was interrupted, its unfinished files are removed (log: {d}log)"
                 clean_partial(d, job.get("music", ""))
                 with open(os.path.join(d, "status"), "w", encoding="utf-8") as f:
                     f.write(status)
-        out.append((job["source"], [x["target"] for x in job["albums"]], status))
+        out.append((d, job["source"], [x["target"] for x in job["albums"]], status))
     return out
+
+
+def dismiss(d):
+    """Forgets a download that ended, removing what it left half done. Returns False if it is still running."""
+    try:
+        pid = int(open(os.path.join(d, "pid")).read())
+        os.kill(pid, 0)
+        if not open(os.path.join(d, "status"), encoding="utf-8").read().startswith(("done", "error", "stopped")):
+            return False
+    except (OSError, ValueError):
+        pass
+    try:
+        music = json.load(open(os.path.join(d, "job.json"), encoding="utf-8")).get("music", "")
+    except (OSError, ValueError):
+        music = ""
+    clean_partial(d, music)
+    shutil.rmtree(d, ignore_errors=True)
+    return True
 
 
 BANDS = 500  # Hz: the spectrum of a track is kept in bands this wide
