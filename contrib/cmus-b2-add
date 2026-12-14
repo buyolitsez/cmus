@@ -76,6 +76,7 @@ p.add_argument("torrent", nargs="?")
 p.add_argument("--music", default="~/Music")
 p.add_argument("--remote", default=REMOTE, help="rclone path of the bucket")
 p.add_argument("--tools", default="~/projects/b2-player/tools", help="sync-music.sh and publish-catalog.sh")
+p.add_argument("--search", nargs=2, metavar=("WHERE", "QUERY"), help="search at once: Soulseek or YouTube Music")
 p.add_argument("--job", help=argparse.SUPPRESS)  # a background download started by the window
 p.add_argument("--serve", type=int, metavar="PORT", help="answer the Soulseek search of B2 Player on the phone")
 a = p.parse_args()
@@ -84,6 +85,7 @@ tools = os.path.expanduser(a.tools)
 cache = os.path.expanduser("~/.cache/cmus-b2")
 SLSKD = "http://127.0.0.1:5030/api/v0/"
 SLSKD_ENV = os.path.expanduser("~/.config/cmus-b2/slskd.env")  # the Soulseek account
+REJECTED = os.path.expanduser("~/.local/share/cmus-b2/slsk-rejected.json")  # "user\tfolder": why check_album failed it
 job_status = None  # the status file, in a background download
 os.environ.setdefault("ESCDELAY", "25")  # Esc quits at once
 
@@ -435,7 +437,7 @@ def add_youtube(query):
     if not plan:
         return None
     start_job("YouTube Music", [{"target": target, "album": chosen[name][0][1], "tracks": [t for _, _, t in chosen[name]]}
-                                for name, target in plan.items()])
+                                for name, target in plan.items()], query=query)
     return True
 
 
@@ -518,11 +520,12 @@ def slsk_folders(query):
             if d is not None:
                 found.setdefault((r["username"], d), (r, []))[1].append({**f, "rel": p[len(d) + 1:]})
     urllib.request.urlopen(urllib.request.Request(SLSKD + f"searches/{s['id']}", method="DELETE"), timeout=30)
+    rejected = load_rejected()
 
     def rank(x):
         (user, d), (r, files) = x
         exts = {os.path.splitext(f["rel"])[1].lower() for f in files} & AUDIO_EXT
-        return (exts != {".flac"}, not r["hasFreeUploadSlot"], "log" not in extras.get((user, d), ()),
+        return (f"{user}\t{d}" in rejected, exts != {".flac"}, not r["hasFreeUploadSlot"], "log" not in extras.get((user, d), ()),
                 r["queueLength"], -r["uploadSpeed"])
 
     out, names, per_format = [], set(), {}
@@ -539,7 +542,8 @@ def slsk_folders(query):
             kind += f" {f['bitRate']}k"
         kind = " ".join([kind, *sorted(extras.get((user, d), ()))])
         slot = "" if r["hasFreeUploadSlot"] else f", queue {r['queueLength']}"
-        base = name = f"{kind}  {' ∕ '.join(d.split('/')[-2:])}  ({user}{slot})".replace("/", "∕")
+        bad = rejected.get(f"{user}\t{d}")  # downloaded before and not added
+        base = name = (f"{kind}  {' ∕ '.join(d.split('/')[-2:])}  ({user}{slot})" + (f"  ✗ {bad}" if bad else "")).replace("/", "∕")
         n = 2
         while name in names:
             name, n = f"{base} [{n}]", n + 1
@@ -548,6 +552,24 @@ def slsk_folders(query):
                     "queue": None if r["hasFreeUploadSlot"] else r["queueLength"],
                     "files": sorted(files, key=lambda f: f["rel"])})
     return out
+
+
+def load_rejected():
+    try:
+        return json.load(open(REJECTED, encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def reject(user, files, problem):
+    """Remembers a peer's folder that failed check_album, so the next search marks it and lists it last."""
+    f = files[0]
+    folder = f["filename"].replace("\\", "/")[:-len(f["rel"]) - 1]
+    rejected = load_rejected()
+    rejected[f"{user}\t{folder}"] = problem.split(" (")[0].split(": ")[-1]  # "looks made from an MP3", "broken FLAC"
+    os.makedirs(os.path.dirname(REJECTED), exist_ok=True)
+    with open(REJECTED, "w", encoding="utf-8") as out:
+        json.dump(rejected, out, ensure_ascii=False, indent=1)
 
 
 def slsk_download(user, files, folder):
@@ -622,14 +644,15 @@ def add_soulseek(query):
     if not plan:
         return None
     start_job("Soulseek", [{"target": target, "user": chosen[name][0][1], "files": [f for _, _, f in chosen[name]]}
-                           for name, target in plan.items()])
+                           for name, target in plan.items()], query=query)
     return True
 
 
-def start_job(where, albums, tag=None, keep=None, torrent=None):
+def start_job(where, albums, tag=None, keep=None, torrent=None, query=None):
     """Downloads and adds the albums in a background process (run_job), so the window can search again.
     tag (Picard) and keep (the local copy: keep or delete) are asked if not given. A torrent's file is
-    copied to the job, as the one in ~/Downloads may go before the download ends."""
+    copied to the job, as the one in ~/Downloads may go before the download ends. query is kept for a in view 9,
+    which searches again; a Soulseek folder that fails the check is marked in later searches (REJECTED)."""
     if tag is None:
         tag = bool(shutil.which("picard")) and ask("Tag with Picard after downloading? [y/N] ").lower() == "y"
     keep = keep or option("added_local_copy") or "ask"
@@ -640,7 +663,7 @@ def start_job(where, albums, tag=None, keep=None, torrent=None):
     if torrent:
         shutil.copy(torrent, os.path.join(d, "job.torrent"))
     with open(os.path.join(d, "job.json"), "w", encoding="utf-8") as f:
-        json.dump({"source": where, "albums": albums, "tag": tag, "local_copy": keep, "music": music}, f, ensure_ascii=False)
+        json.dump({"source": where, "albums": albums, "tag": tag, "local_copy": keep, "music": music, "query": query}, f, ensure_ascii=False)
     with open(os.path.join(d, "status"), "w") as f:
         f.write("starting")
     with open(os.path.join(d, "log"), "w") as log:
@@ -792,6 +815,8 @@ def run_job(d):
             if problems:
                 if not torrent:
                     discard(folder)
+                if job["source"] == "Soulseek":
+                    reject(x["user"], x["files"], problems[0])
                 skipped.append(f"{os.path.basename(x['target'])} ({problems[0]}"
                                + (f"; its files are left in {folder}, not uploaded" if torrent else "") + ")")
                 continue
@@ -852,7 +877,7 @@ def serve(port):
             if not os.path.exists(SLSKD_ENV):
                 raise RuntimeError("No Soulseek account yet: search Soulseek in cmus once (T, then Tab)")
             found = slsk_folders(body["query"])
-            return {"search": remember(searches, found), "results": [
+            return {"search": remember(searches, (body["query"], found)), "results": [
                 {**{k: x[k] for k in ("name", "user", "folder", "kind", "queue")},
                  "files": [{"rel": f["rel"], "size": f["size"]} for f in x["files"]]} for x in found]}
         if path == "/torrent":
@@ -874,8 +899,9 @@ def serve(port):
                 p = {"torrent": data, "albums": albums,
                      "messages": [{"role": "user", "content": plan_prompt(*torrent_listing(info, albums))}]}
             else:
-                picked = {x["name"]: x for x in (searches[body["search"]][i] for i in body["picks"])}
-                p = {"picked": picked, "messages": [{"role": "user", "content": plan_prompt(
+                query, found = searches[body["search"]]
+                picked = {x["name"]: x for x in (found[i] for i in body["picks"])}
+                p = {"picked": picked, "query": query, "messages": [{"role": "user", "content": plan_prompt(
                     "Soulseek", {name: [f["rel"] for f in x["files"]] for name, x in picked.items()})}]}
             p["plan"], rows = propose(p["messages"])
             return {"plan": body.get("plan") or remember(plans, p),
@@ -893,7 +919,7 @@ def serve(port):
                                           for src, target in p["plan"].items()], tag=False, keep=keep, torrent=f.name)
                 return {}
             start_job("Soulseek", [{"target": target, "user": p["picked"][name]["user"], "files": p["picked"][name]["files"]}
-                                   for name, target in p["plan"].items()], tag=False, keep=keep)
+                                   for name, target in p["plan"].items()], tag=False, keep=keep, query=p["query"])
             return {}
         raise LookupError(path)
 
@@ -1016,8 +1042,9 @@ def main():
             print("Downloading in the background, see the Torrents view of cmus (9)")
         return
     torrent, error, where = newest_music_torrent(), "", "YouTube Music"
+    pending = tuple(a.search) if a.search else None  # a in view 9 searches again for a download
     while True:
-        answer = curses.wrapper(source, torrent, error, where)
+        answer, pending = pending or curses.wrapper(source, torrent, error, where), None
         if answer is None:
             return
         where, query = answer
