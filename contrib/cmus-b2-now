@@ -371,14 +371,14 @@ def to_phone():
     return 0
 
 
-def file_of(key, bucket, download):
-    """The file cmus plays for a catalog key: the downloaded copy if there is one."""
+def file_of(key, bucket):
+    """The library file of a catalog key. cmus plays the downloaded copy in its place by itself, and only a library
+    file goes on with its album after it: a downloaded copy played by its own path went on with what played before."""
     if isinstance(key, tuple):
         d = os.path.join(bucket, key[0])
         cues = sorted(n for n in os.listdir(d) if n.lower().endswith(".cue"))
         return f"cue://{os.path.join(d, cues[0])}/{key[1]}"
-    local = os.path.join(download, key) if download else ""
-    return local if local and os.path.exists(local) else os.path.join(bucket, key)
+    return os.path.join(bucket, key)
 
 
 def resume(h, skip_finished=False, frm=None):
@@ -386,7 +386,7 @@ def resume(h, skip_finished=False, frm=None):
         cmus("-C", "echo Nothing to continue")
         return 1
     q = query()
-    bucket, download = q.get("set bucket_dir", ""), q.get("set download_dir", "")
+    bucket = q.get("set bucket_dir", "")
     tracks = list(catalog_tracks())
     by_id = {tid: (k, t) for tid, k, t, _ in tracks}
     if h["track"] not in by_id:
@@ -396,7 +396,7 @@ def resume(h, skip_finished=False, frm=None):
     if skip_finished and finished(h, t["duration"]):
         return 1
     save_shared(h.get("past", []) + h.get("queue", [h["track"]]))
-    filename = file_of(key, bucket, download)
+    filename = file_of(key, bucket)
     if frm:
         with open(FROM, "w") as f:
             f.write(f"{frm}\n{filename}")
@@ -422,7 +422,7 @@ def resume(h, skip_finished=False, frm=None):
     elif album and rest[-len(album):] == album:
         rest = rest[:-len(album)]
     cmus("-c", "-q")
-    files = [file_of(by_id[i][0], bucket, download) for i in rest]
+    files = [file_of(by_id[i][0], bucket) for i in rest]
     if files:
         cmus("-q", *files)
     with open(RESUMED, "w") as f:
