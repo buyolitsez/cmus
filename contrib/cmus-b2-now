@@ -333,13 +333,14 @@ def watch():
             if taken_over(h, os.path.getmtime(STATE) * 1000):
                 open(QUIET, "w").close()
                 cmus("-C", "player-pause-playback")
-            shown = None
+            shown = 0  # the line cmus still keeps, or its clearing, is sent again on a pause
             time.sleep(2)
             continue
         line, key = None, None
-        # nothing new for an hour: the phone is not about to play
-        wait = 2 if h and time.time() * 1000 - h["time"] < 3600_000 else 60
-        if h and h.get("device") != DEVICE:
+        # nothing new for an hour: the phone is not about to play, and a pause that old is not shown
+        recent = h and time.time() * 1000 - h["time"] < 3600_000
+        wait = 2 if recent else 60
+        if h and h.get("device") != DEVICE and (recent or h.get("playing")):
             mtime = os.path.getmtime(os.path.join(OUT, "catalog.json.gz"))
             if mtime != catalog_mtime:
                 tracks = {tid: (t["title"], t.get("artist") or al.get("artist", ""), t["duration"]) for tid, _, t, al in catalog_tracks()}
