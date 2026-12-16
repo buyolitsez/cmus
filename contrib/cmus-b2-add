@@ -703,14 +703,16 @@ def flac_check(flacs):
     """Whether FLAC files are what they seem: (problem, note). The problem says why they look made from an MP3
     (the spectrum of most tracks falls sharply at 14-19 kHz, as an MP3 encoder cuts it, see lossy_cut), else "".
     Not higher up: there a CD's own filter falls as sharply (Loveless, a CD rip with a log, at 20.5 kHz). The note is the check in short, with auCDtect's verdict on one track if it is installed."""
-    cuts = []
-    for n, path in enumerate(flacs, 1):
-        say(f"checking the spectrum {n}/{len(flacs)}")
+    def cut(path):
         st = json.loads(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
                                         "stream=sample_rate,channels", "-of", "json", path],
                                        capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout)["streams"][0]
         bands = (analyze(path, int(st["sample_rate"]), st["channels"])[1] or {}).get("bands", [])
-        cuts.append(lossy_cut(bands[:19500 // BANDS]))
+        return lossy_cut(bands[:19500 // BANDS])
+
+    say(f"checking the spectrum of {len(flacs)} files")
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:  # each decodes in its own ffmpeg
+        cuts = list(pool.map(cut, flacs))
     cut = [c for c in cuts if c[0] >= 9]
     note = f"cut at {max(cut)[1] / 1000:g} kHz on {len(cut)}/{len(flacs)} tracks" if cut else "spectrum fine"
     if exe := aucdtect_exe():
@@ -744,12 +746,15 @@ def check_album(folder, remove=True):
                 os.remove(path)
             else:
                 print(f"Not audio or a cover: {rel}")
-    for n, path in enumerate(sorted(flacs), 1):
-        say(f"checking FLAC {n}/{len(flacs)}")
+    def broken(path):
         test = ["nice", "flac", "-t", "-s", path] if shutil.which("flac") else \
             ["nice", "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", path, "-f", "null", "-"]
-        if subprocess.run(test, capture_output=True).returncode:
-            problems.append(f"{os.path.relpath(path, folder)}: broken FLAC")
+        return subprocess.run(test, capture_output=True).returncode != 0
+
+    say(f"checking {len(flacs)} FLAC files")
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:  # 4 at a time: arch overheats on all its cores
+        problems += [f"{os.path.relpath(path, folder)}: broken FLAC"
+                     for path, bad in zip(sorted(flacs), pool.map(broken, sorted(flacs))) if bad]
     notes = ["rip log"] if logs else []
     if flacs:
         problem, note = flac_check(sorted(flacs))
