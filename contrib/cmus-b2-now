@@ -11,6 +11,10 @@ goes on with what the phone played instead. A track chosen here outside the phon
 drops what is left of it from the play queue, so cmus goes on with the chosen album.
 A track heard for half its length or 4 minutes goes into state/history.tsv, marked with this computer, as the phone counts its plays.
 
+It is one session, played on whichever device: play on a paused cmus goes on with it, wherever it played last.
+A track chosen here outside it starts a new session, and the one before goes into state/sessions.json, the phone's
+Recently played; whatever played on another device stops.
+
 "cmus-b2-now --resume" does the same at once: it plays the track the file names,
 from where it stopped, and puts the rest of that queue into the cmus play queue:
 ":bind common R shell cmus-b2-now --resume".
@@ -31,6 +35,8 @@ from cmus_b2 import OUT, REMOTE as BUCKET, catalog_tracks, cmus, key_of, query
 
 REMOTE = BUCKET + "/state/now-playing.json"
 HISTORY = BUCKET + "/state/history.tsv"
+SESSIONS = BUCKET + "/state/sessions.json"
+SESSIONS_MAX = 50  # as in the app
 STATE = os.path.join(OUT, "now-playing-status")
 # the track playing now and how long it was heard, for the history
 LISTEN = os.path.join(OUT, "now-playing-listen.json")
@@ -48,6 +54,8 @@ FROM = os.path.join(OUT, "now-playing-from")
 RESUMING = os.path.join(OUT, "now-playing-resuming")
 # there while the watcher pauses cmus for the device that took over: that pause is not written over its play
 QUIET = os.path.join(OUT, "now-playing-quiet")
+# the session cmus plays: when it was started, its name and what it can be built from again (see SavedQueue in the app)
+SESSION = os.path.join(OUT, "now-playing-session.json")
 QUEUE_MAX, PAST_MAX = 200, 100  # as in the app
 DEVICE = "mac" if sys.platform == "darwin" else "arch"
 
@@ -138,12 +146,38 @@ def upcoming(tid, roots, tracks):
     return [ids[k] for k in (key_of(f, roots) for f in play_queue()) if k in ids] + album_rest(tracks, tid)
 
 
+def save_session(h):
+    """The session of a file taken over here, or of one started here."""
+    with open(SESSION, "w") as f:
+        json.dump({k: h[k] for k in ("session", "name", "source", "shuffle") if k in h}, f)
+
+
+def archive(h):
+    """Puts the session of the now-playing file h at the top of state/sessions.json, in place of an older entry
+    of the same session or the same album or playlist; at most SESSIONS_MAX are kept."""
+    if not h:
+        return
+    e = {k: v for k, v in h.items() if k not in ("version", "to", "from", "action", "playing")}
+    e.setdefault("session", h["time"])
+    r = subprocess.run(["rclone", "cat", SESSIONS], capture_output=True)
+    sessions = json.loads(r.stdout)["sessions"] if r.returncode == 0 and r.stdout else []
+    sessions = [e] + [s for s in sessions if s.get("session", s["time"]) != e["session"] and not (e.get("source") and s.get("source") == e["source"])]
+    sessions.sort(key=lambda s: -s["time"])
+    text = json.dumps({"version": 1, "sessions": sessions[:SESSIONS_MAX]}, indent=1, ensure_ascii=False)
+    subprocess.run(["rclone", "rcat", SESSIONS], input=text.encode(), check=True)
+
+
 def write(past, queue, position, playing, to=None, frm=None):
     tid = queue[0]
     queue = queue[:QUEUE_MAX]
     save_shared(past + queue)
     data = {"version": 1, "track": tid, "past": past, "queue": queue, "position_ms": int(position * 1000), "playing": playing,
             "time": int(time.time() * 1000), "device": DEVICE}
+    try:
+        with open(SESSION) as f:
+            data.update(json.load(f))
+    except (FileNotFoundError, ValueError):
+        pass
     if to:
         data["to"] = to
     if frm:
@@ -261,13 +295,13 @@ def hook(args):
         open(QUIET, "w").close()
         cmus("-C", "player-pause-playback")
         return
-    # Play on the track cmus stood paused on, not a newly chosen one: the phone's queue, when it played later, goes on.
-    # Only a file written after the pause: an older one is what the phone played before, still there when this
-    # track was not written (not in the catalog) or an upload of the phone landed late.
+    # Play on the track cmus stood paused on, not a newly chosen one: the session goes on where it played last,
+    # however long ago; one still playing on another device stops there.
     if status == "playing" and prev_pid == pid and prev_status in ("paused", "stopped") and prev_file == file:
         h = fetch()
         # one sent here was played on by the watcher already
-        if h and h.get("device") != DEVICE and h.get("to") != DEVICE and h["time"] > prev_time and resume(h, skip_finished=True) == 0:
+        if h and h.get("device") != DEVICE and h.get("to") != DEVICE and \
+                resume(h, skip_finished=True, frm=h["device"] if h.get("playing") else None) == 0:
             return
     if status == "playing" or (prev_pid == pid and prev_status == "playing"):
         key = key_of(file, (q.get("set bucket_dir"), q.get("set download_dir")))
@@ -276,11 +310,20 @@ def hook(args):
         listen(tid, t and t["duration"], status == "playing")
         # a plain pause after another device wrote (it took over from here) is not written over its play
         if tid and not quiet and not resuming and (status == "playing" or to_phone or wrote_last(fetch())):
+            old = None
             if status == "playing":
                 leave_resumed(tid, file)
+                # chosen here outside the session: a new one, and what played on another device stops
+                if tid not in load(SHARED):
+                    old = fetch()
+                    al = next(al for i, _, _, al in tracks if i == tid)
+                    save_session({"session": int(time.time() * 1000), "name": al.get("title", ""), "source": "album:" + al["id"]})
+                    if old and old.get("playing") and old["device"] != DEVICE and not frm:
+                        frm = old["device"]
             roots = (q.get("set bucket_dir"), q.get("set download_dir"))
             write(played(tid, tracks), [tid] + upcoming(tid, roots, tracks), float(q.get("position", 0)), status == "playing",
                   "phone" if to_phone else None, frm)
+            archive(old)
     # while cmus does not play, the status line shows what the phone plays; while it plays, the phone may take over
     subprocess.Popen([sys.argv[0], "--watch"], start_new_session=True, stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -337,10 +380,10 @@ def watch():
             time.sleep(2)
             continue
         line, key = None, None
-        # nothing new for an hour: the phone is not about to play, and a pause that old is not shown
-        recent = h and time.time() * 1000 - h["time"] < 3600_000
-        wait = 2 if recent else 60
-        if h and h.get("device") != DEVICE and (recent or h.get("playing")):
+        # The session, paused or playing on another device, however old: play here goes on with it.
+        # Nothing new for an hour: the other device is not about to play, and a slower look is enough.
+        wait = 2 if h and time.time() * 1000 - h["time"] < 3600_000 else 30
+        if h and h.get("device") != DEVICE:
             mtime = os.path.getmtime(os.path.join(OUT, "catalog.json.gz"))
             if mtime != catalog_mtime:
                 tracks = {tid: (t["title"], t.get("artist") or al.get("artist", ""), t["duration"]) for tid, _, t, al in catalog_tracks()}
@@ -397,6 +440,8 @@ def resume(h, skip_finished=False, frm=None):
     if skip_finished and finished(h, t["duration"]):
         return 1
     save_shared(h.get("past", []) + h.get("queue", [h["track"]]))
+    save_session({"session": h.get("session") or h["time"], "name": h.get("name", ""), "source": h.get("source", ""),
+                  "shuffle": h.get("shuffle", False)})
     filename = file_of(key, bucket)
     if frm:
         with open(FROM, "w") as f:
