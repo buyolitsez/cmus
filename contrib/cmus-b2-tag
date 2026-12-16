@@ -18,6 +18,7 @@ With --edits FILE.json (a list of {"path": bucket path, "tag": easy tag name, "v
 written without Picard and the window does not wait for Enter at the end (contrib/cmus-b2-release uses it).
 """
 import argparse
+import concurrent.futures
 import curses
 import gzip
 import json
@@ -77,47 +78,61 @@ def split(images):
     """Cuts CUE images (bucket path -> their catalog tracks) into FLAC files in the music folder, tagged from the
     catalog; uploads them in place of the image and its .cue, republishes the catalog and moves the ids of the
     image's tracks (image#start) to the new files with cmus-b2-rename. Returns the new files' paths."""
-    out, pairs = [], []
+    out, pairs, cues = [], [], {}
+    for image in images:
+        d = os.path.dirname(image)
+        cues[image] = [f"{d}/{n}" for n in os.listdir(os.path.join(roots[0], d)) if n.lower().endswith(".cue")]
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt") as lst:
+        lst.write("".join(f"{x}\n" for image in images for x in [image, *cues[image]]))
+        lst.flush()
+        # all at once, an image in 8 streams: one stream from B2 gets a few MiB/s
+        subprocess.run(["rclone", "copy", f"{a.remote}/music", music, "--files-from-raw", lst.name, "--transfers", "8",
+                        "--multi-thread-cutoff", "32M", "--multi-thread-streams", "8", "--progress"], check=True)
     for image, tracks in images.items():
         d = os.path.dirname(image)
-        cues = [f"{d}/{n}" for n in os.listdir(os.path.join(roots[0], d)) if n.lower().endswith(".cue")]
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt") as lst:
-            lst.write("\n".join([image, *cues]) + "\n")
-            lst.flush()
-            subprocess.run(["rclone", "copy", f"{a.remote}/music", music, "--files-from-raw", lst.name, "--progress"],
-                           check=True)
         rem = {}  # REM DATE and GENRE of the .cue, for an image without those tags
-        for c in cues:
+        for c in cues[image]:
             with open(os.path.join(music, c), encoding="utf-8", errors="replace") as f:
                 rem.update((k.lower(), v.strip('"')) for k, v in re.findall(r'^\s*REM\s+(DATE|GENRE)\s+(.+?)\s*$', f.read(), re.M))
         tracks = sorted(tracks, key=lambda t: t["start"])
-        made = []  # the tracks cut so far: removed if cutting stops halfway, the image stays
+        made = []  # the tracks cut: removed if cutting stops halfway, the image stays
+
+        def cut(i, t, new, n):
+            # -ss before -i seeks in the image instead of decoding it up to the track, with the same samples
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", str(t["start"]), "-i", os.path.join(music, image),
+                            *(["-t", str(tracks[i + 1]["start"] - t["start"])] if i + 1 < len(tracks) else []),
+                            "-map", "0:a:0", "-map_metadata", "-1", "-c:a", "flac", os.path.join(music, new)], check=True)
+            m = mutagen.File(os.path.join(music, new), easy=True)
+            for tag, value in (("title", t["title"]), ("artist", t.get("artist") or t["albumartist"]), ("album", t["album"]),
+                               ("albumartist", t["albumartist"]), ("date", t["year"] or rem.get("date")),
+                               ("genre", t["genre"] or rem.get("genre"))):
+                if value:
+                    m[tag] = str(value)
+            m["tracknumber"] = str(n)
+            m.save()
+            return new
+
+        print(f"Cutting {image} into {len(tracks)} tracks...")
         try:
-            for i, t in enumerate(tracks):
-                n = t.get("track") or i + 1  # the catalog leaves out a track's artist when it is the album's, and some numbers
-                name = re.sub(r'[/\\:*?"<>|]', "_", t["title"])
-                new = f"{d}/{n:02d} - {name}.flac"
-                print(f"Cutting {new}")
-                made.append(new)
-                subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", os.path.join(music, image), "-ss", str(t["start"]),
-                                *(["-to", str(tracks[i + 1]["start"])] if i + 1 < len(tracks) else []),
-                                "-map", "0:a:0", "-map_metadata", "-1", "-c:a", "flac", os.path.join(music, new)], check=True)
-                m = mutagen.File(os.path.join(music, new), easy=True)
-                for tag, value in (("title", t["title"]), ("artist", t.get("artist") or t["albumartist"]), ("album", t["album"]),
-                                   ("albumartist", t["albumartist"]), ("date", t["year"] or rem.get("date")),
-                                   ("genre", t["genre"] or rem.get("genre"))):
-                    if value:
-                        m[tag] = str(value)
-                m["tracknumber"] = str(n)
-                m.save()
-                out.append(new)
-                pairs += [f"{image}#{float(t['start'])}", new]
+            # 4 tracks at a time: arch overheats on all its cores
+            with concurrent.futures.ThreadPoolExecutor(4) as pool:
+                jobs = []
+                for i, t in enumerate(tracks):
+                    n = t.get("track") or i + 1  # the catalog leaves out a track's artist when it is the album's, and some numbers
+                    name = re.sub(r'[/\\:*?"<>|]', "_", t["title"])
+                    new = f"{d}/{n:02d} - {name}.flac"
+                    made.append(new)
+                    jobs.append(pool.submit(cut, i, t, new, n))
+                    pairs += [f"{image}#{float(t['start'])}", new]
+                for job in concurrent.futures.as_completed(jobs):
+                    print(f"Cut {job.result()}")
+            out += made
         except BaseException:
             for x in made:
                 if os.path.exists(os.path.join(music, x)):
                     os.remove(os.path.join(music, x))
             raise
-        for x in [image, *cues]:
+        for x in [image, *cues[image]]:
             trash(os.path.join(music, x))
     dirs = sorted({os.path.dirname(x) for x in images})
     print("Uploading the tracks...")
