@@ -94,36 +94,48 @@ def b2_auth(fresh=False):
     name = REMOTE.split(":", 1)[1].split("/", 1)[0]
     auth["bucket"] = a.get("allowed", {}).get("bucketId") or next(
         b["bucketId"] for b in api(auth, "b2_list_buckets", {"accountId": a["accountId"], "bucketName": name})["buckets"])
-    with open(os.open(AUTH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-        json.dump(auth, f)
+    save_auth(auth)
     return auth
 
 
 def api(auth, call, body):
     req = urllib.request.Request(f"{auth['api']}/b2api/v2/{call}", json.dumps(body).encode(), {"Authorization": auth["token"]})
-    with urllib.request.urlopen(req, timeout=10) as resp:
+    with urllib.request.urlopen(req, timeout=3) as resp:
         return json.load(resp)
 
 
+def save_auth(auth):
+    with open(os.open(AUTH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        json.dump(auth, f)
+
+
 def upload(data):
-    """Writes now-playing.json with the kept sign-in (~0.6 s) and removes the version it replaces; False when
-    there is no kept sign-in to use."""
+    """Writes now-playing.json with the kept sign-in and upload URL (~0.7 s), then removes the version it replaces;
+    False when there is no kept sign-in to use. A refused upload URL (expired, or the pod busy) is asked for anew."""
     key = REMOTE.split(":", 1)[1].split("/", 1)[1]
-    for fresh in (False, True):
-        auth = b2_auth(fresh)
+    for attempt in range(3):
+        auth = b2_auth(attempt == 2)
         if not auth:
             return False
         try:
-            up = api(auth, "b2_get_upload_url", {"bucketId": auth["bucket"]})
-            req = urllib.request.Request(up["uploadUrl"], data, {
-                "Authorization": up["authorizationToken"], "X-Bz-File-Name": urllib.parse.quote(key),
+            if "upload" not in auth:
+                up = api(auth, "b2_get_upload_url", {"bucketId": auth["bucket"]})
+                auth["upload"] = [up["uploadUrl"], up["authorizationToken"]]
+                save_auth(auth)
+            url, token = auth["upload"]
+            req = urllib.request.Request(url, data, {
+                "Authorization": token, "X-Bz-File-Name": urllib.parse.quote(key),
                 "Content-Type": "application/json", "X-Bz-Content-Sha1": hashlib.sha1(data).hexdigest()})
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            with urllib.request.urlopen(req, timeout=3) as resp:
                 file_id = json.load(resp)["fileId"]
-        except urllib.error.HTTPError as e:
-            if e.code == 401:
-                continue
-            raise
+        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as e:
+            if isinstance(e, urllib.error.HTTPError) and e.code not in (401, 408, 500, 503):
+                raise
+            auth.pop("upload", None)
+            save_auth(auth)
+            if attempt == 2:
+                raise
+            continue
         # the bucket keeps every version: only the newest one is worth keeping
         try:
             with open(UPLOADED) as f:
