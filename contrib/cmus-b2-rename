@@ -113,7 +113,7 @@ for al in albums:
         ids[al["id"]] = album_id(f"{moved(group)}\0{tag}")
 
 state = {}
-for name in ("likes.json", "playlists.json", "now-playing.json", "ratings.json"):
+for name in ("likes.json", "playlists.json", "now-playing.json", "ratings.json", "obsessions.json"):
     raw = cat(f"state/{name}")
     if raw is not None:
         state[name] = json.loads(raw)
