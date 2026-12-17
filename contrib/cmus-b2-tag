@@ -46,7 +46,8 @@ tools = os.path.expanduser(a.tools)
 
 
 def done(msg, code=0):
-    if a.edits:
+    """A success closes the window by itself, a problem waits for Enter."""
+    if a.edits or code == 0:
         print(msg)
     else:
         input(f"{msg} Enter closes the window.")
