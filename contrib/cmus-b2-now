@@ -383,8 +383,8 @@ def watch():
             continue
         line, key = None, None
         # The session, paused or playing on another device, however old: play here goes on with it.
-        # Nothing new for an hour: the other device is not about to play, and a slower look is enough.
-        wait = 2 if h and time.time() * 1000 - h["time"] < 3600_000 else 30
+        # Every 2 s however long nothing changed, so a play sent here from the phone starts at once.
+        wait = 2
         if h and h.get("device") != DEVICE:
             mtime = os.path.getmtime(os.path.join(OUT, "catalog.json.gz"))
             if mtime != catalog_mtime:
