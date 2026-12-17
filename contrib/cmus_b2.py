@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -164,12 +165,19 @@ def jobs():
 
 
 def dismiss(d):
-    """Forgets a download that ended, removing what it left half done. Returns False if it is still running."""
+    """Forgets a download, stopping it if it still downloads, and removes what it left half done. Returns False
+    if it is already adding its albums to the library, which is not stopped halfway."""
     try:
         pid = int(open(os.path.join(d, "pid")).read())
         os.kill(pid, 0)
         if not open(os.path.join(d, "status"), encoding="utf-8").read().startswith(("done", "error", "stopped")):
-            return False
+            if os.path.exists(os.path.join(d, "adding")):
+                return False
+            os.killpg(pid, signal.SIGTERM)  # the download's session: cmus-b2-add --job and what it runs
+            for _ in range(50):  # until it has taken its files off the Soulseek queues
+                time.sleep(0.2)
+                os.kill(pid, 0)
+            return False  # it went on to add the albums just then
     except (OSError, ValueError):
         pass
     try:

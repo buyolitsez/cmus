@@ -7,7 +7,7 @@
                                       # on a download searching again for what it was found by
   cmus-b2-seed toggle HASH            # seeding on or off
   cmus-b2-seed remove HASH            # forget the torrent (the music stays)
-  cmus-b2-seed remove job:FOLDER      # hide a download that ended, removing what it left half done
+  cmus-b2-seed remove job:FOLDER      # stop or hide a download, removing what it left half done
   cmus-b2-seed add FILE.torrent MAP.json [RESUME]   # MAP: {"file index": "path in the bucket's music/"}
 
 Nothing is downloaded: only the files of the torrent that are in the library are
@@ -173,7 +173,7 @@ def toggle(h=""):
 def remove(h=""):
     if h.startswith("job:"):
         if not dismiss(h[4:]):
-            cmus_echo("Still downloading")
+            cmus_echo("Already adding to the library, it cannot be stopped now")
         return
     torrents = load(TORRENTS, {})
     if h not in torrents:

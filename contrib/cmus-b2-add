@@ -87,6 +87,7 @@ SLSKD = "http://127.0.0.1:5030/api/v0/"
 SLSKD_ENV = os.path.expanduser("~/.config/cmus-b2/slskd.env")  # the Soulseek account
 REJECTED = os.path.expanduser("~/.local/share/cmus-b2/slsk-rejected.json")  # "user\tfolder": why check_album failed it
 job_status = None  # the status file, in a background download
+job_made = []  # the albums a background download has put in the music folder before adding them
 os.environ.setdefault("ESCDELAY", "25")  # Esc quits at once
 
 
@@ -107,10 +108,11 @@ def say(text):
 
 
 def filling(*paths):
-    """What a background download is filling now: clean_partial removes it if the download fails or is stopped."""
+    """What a background download is filling now: clean_partial removes it, and job_made, if the download
+    fails or is stopped."""
     if job_status:
         with open(os.path.join(os.path.dirname(job_status), "partial"), "w", encoding="utf-8") as f:
-            f.write("".join(p + "\n" for p in paths))
+            f.write("".join(p + "\n" for p in job_made + list(paths)))
 
 
 def album_of(path):
@@ -457,6 +459,20 @@ def slskd(path, body=None):
     raise RuntimeError("slskd: busy")
 
 
+def slskd_delete(path):
+    urllib.request.urlopen(urllib.request.Request(SLSKD + path, method="DELETE"), timeout=30)
+
+
+def slsk_cancel(albums):
+    """Takes the files of the albums that have not downloaded off the peers' queues, or they come later."""
+    for x in albums:
+        user, names = urllib.parse.quote(x["user"], safe=""), {f["filename"] for f in x["files"]}
+        for d in slskd(f"transfers/downloads/{user}")["directories"]:
+            for t in d["files"]:
+                if t["filename"] in names and not t["state"].startswith("Completed"):
+                    slskd_delete(f"transfers/downloads/{user}/{t['id']}")
+
+
 def slsk_login():
     """Starts slskd and waits until it is logged in to Soulseek. The first time asks for the account
     (Soulseek makes a new one for a free name) and keeps it in ~/.config/cmus-b2/slskd.env for slskd.service."""
@@ -519,7 +535,7 @@ def slsk_folders(query):
                 continue
             if d is not None:
                 found.setdefault((r["username"], d), (r, []))[1].append({**f, "rel": p[len(d) + 1:]})
-    urllib.request.urlopen(urllib.request.Request(SLSKD + f"searches/{s['id']}", method="DELETE"), timeout=30)
+    slskd_delete(f"searches/{s['id']}")
     rejected = load_rejected()
 
     def rank(x):
@@ -785,6 +801,15 @@ def run_job(d):
     with open(os.path.join(d, "pid"), "w") as f:
         f.write(str(os.getpid()))
     job = json.load(open(os.path.join(d, "job.json"), encoding="utf-8"))
+
+    def stop(*_):  # D in the torrents view (cmus_b2.dismiss), which then removes what the download made
+        if job["source"] == "Soulseek":
+            try:
+                slsk_cancel(job["albums"])
+            except (OSError, RuntimeError):  # slskd is down: nothing comes later then
+                pass
+        sys.exit("stopped")
+    signal.signal(signal.SIGTERM, stop)
     try:
         plan, skipped, notes = {}, [], []
         torrent = lt.torrent_info(os.path.join(d, "job.torrent")) if job["source"] == "Torrent" else None
@@ -795,6 +820,7 @@ def run_job(d):
             download(torrent, [i for x in job["albums"] for i in x["files"]], incoming, incoming + ".resume")
         for x in job["albums"]:
             folder = os.path.join(music, x["target"])
+            job_made.append(folder)
             print(f"Downloading {x['target']}")
             if torrent:
                 os.makedirs(os.path.dirname(folder), exist_ok=True)
@@ -803,8 +829,9 @@ def run_job(d):
                 else:  # single-file torrent
                     os.makedirs(folder)
                     shutil.move(os.path.join(incoming, torrent.layout().file_path(0)), folder)
+                filling(incoming, incoming + ".resume")
             elif job["source"] == "YouTube Music":
-                filling(folder)
+                filling()
                 yt_download(x["album"], x["tracks"], folder)
                 filling()
             else:
@@ -827,6 +854,10 @@ def run_job(d):
                 continue
             notes += ns
             plan[x["target"]] = x["target"]
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)  # adding to the library is not stopped halfway
+        open(os.path.join(d, "adding"), "w").close()
+        job_made.clear()  # the albums stay in the music folder from here, as they did before
+        filling(*([incoming, incoming + ".resume"] if torrent else []))
         if plan:
             say("waiting for another album to be added")
             with open(os.path.join(JOBS, "upload.lock"), "w") as lock:

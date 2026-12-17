@@ -84,7 +84,7 @@ Torrents view (9)
 	Downloads started from contrib/cmus-b2-add (torrents, YouTube Music,
 	Soulseek) with their progress, then torrents and their seeding, printed by
 	*torrents_program* (see contrib/cmus-b2-seed). On a download *a* opens
-	contrib/cmus-b2-add with the same search again, *D* hides one that ended. *a* adds a torrent, *space* turns seeding on or
+	contrib/cmus-b2-add with the same search again, *D* stops it and removes what it downloaded, or hides one that ended. *a* adds a torrent, *space* turns seeding on or
 	off, *D* removes the torrent from the list. Refreshes every few seconds.
 
 @h1 COMMAND LINE
