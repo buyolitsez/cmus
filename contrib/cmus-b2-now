@@ -24,12 +24,16 @@ Like Spotify Connect: "cmus-b2-now --to-phone" has the phone play on from there 
 on here what the phone played or the other computer plays. The one that played before stops once the other plays,
 so nothing goes quiet. While this computer plays, the phone's play, pause, skips and seeks act here.
 """
+import base64
 import fcntl
 import json
 import os
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 
 from cmus_b2 import OUT, REMOTE as BUCKET, catalog_tracks, cmus, key_of, query
 
@@ -60,7 +64,52 @@ QUEUE_MAX, PAST_MAX = 200, 100  # as in the app
 DEVICE = "mac" if sys.platform == "darwin" else "arch"
 
 
+# B2 sign-in kept between runs: rclone signs in anew on each call, 2 of its 2.5 s per read
+AUTH = os.path.join(OUT, "b2-auth.json")
+
+
+def b2_auth(fresh=False):
+    """The download URL and token, from the key of the rclone remote; None when rclone keeps no plain key."""
+    if not fresh:
+        try:
+            with open(AUTH) as f:
+                return json.load(f)
+        except (FileNotFoundError, ValueError):
+            pass
+    r = subprocess.run(["rclone", "config", "dump"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    conf = json.loads(r.stdout).get(BUCKET.split(":")[0], {}) if r.returncode == 0 else {}
+    if conf.get("type") != "b2" or not conf.get("account") or not conf.get("key"):
+        return None
+    req = urllib.request.Request("https://api.backblazeb2.com/b2api/v2/b2_authorize_account", headers={
+        "Authorization": "Basic " + base64.b64encode(f"{conf['account']}:{conf['key']}".encode()).decode()})
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        a = json.load(resp)
+    auth = {"url": a["downloadUrl"], "token": a["authorizationToken"]}
+    with open(os.open(AUTH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        json.dump(auth, f)
+    return auth
+
+
 def fetch():
+    """state/now-playing.json, by one GET with the kept sign-in (~0.3 s), else by rclone."""
+    bucket, key = REMOTE.split(":", 1)[1].split("/", 1)
+    try:
+        for fresh in (False, True):
+            auth = b2_auth(fresh)
+            if not auth:
+                break
+            req = urllib.request.Request(f"{auth['url']}/file/{bucket}/{urllib.parse.quote(key)}",
+                                         headers={"Authorization": auth["token"], "Cache-Control": "no-cache"})
+            try:
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    return json.load(resp)
+            except urllib.error.HTTPError as e:
+                if e.code == 404:
+                    return None
+                if e.code != 401:
+                    raise
+    except (OSError, ValueError):
+        pass
     r = subprocess.run(["rclone", "cat", REMOTE], capture_output=True)
     return json.loads(r.stdout) if r.returncode == 0 and r.stdout else None
 
