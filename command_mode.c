@@ -571,6 +571,9 @@ static void cmd_live_filter(char *arg)
 
 static void cmd_filter(char *arg)
 {
+	/* the same filter again clears it, so one key shows and hides liked tracks */
+	if (arg && lib_filter_str && strcmp(arg, lib_filter_str) == 0)
+		arg = NULL;
 	filters_set_anonymous(arg);
 }
 
