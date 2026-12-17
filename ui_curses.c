@@ -1231,11 +1231,25 @@ static void print_torrent(struct window *win, int row, struct iter *iter)
 
 	window_get_sel(win, &sel);
 	selected = iters_equal(iter, &sel);
-	bkgdset(pairs[(1 << 2) | (selected << 1) | selected]);
 	if (selected) {
 		cursor_x = 0;
 		cursor_y = 1 + row;
 	}
+	if (!selected && !strcmp(l->id, "#")) {
+		/* a section header, drawn like the album headers of the library */
+		int pos, left = win_w - 2;
+
+		bkgdset(pairs[CURSED_TRACKWIN_ALBUM]);
+		gbuf_add_ch(&print_buffer, ' ');
+		gbuf_add_ustr(&print_buffer, l->text, &left);
+		gbuf_add_ch(&print_buffer, ' ');
+		dump_print_buffer(row + 1, 0);
+		bkgdset(pairs[CURSED_SEPARATOR]);
+		for (pos = u_str_width(l->text) + 2; pos < win_w; pos++)
+			(void) mvaddch(row + 1, pos, ACS_HLINE);
+		return;
+	}
+	bkgdset(pairs[(1 << 2) | (selected << 1) | selected]);
 	gbuf_add_ch(&print_buffer, ' ');
 	format_str(&print_buffer, l->text, win_w - 2);
 	gbuf_add_ch(&print_buffer, ' ');
@@ -1244,7 +1258,7 @@ static void print_torrent(struct window *win, int row, struct iter *iter)
 
 static void update_torrents_window(void)
 {
-	update_window(torrents_win, 0, 0, win_w, "Torrents", print_torrent);
+	update_window(torrents_win, 0, 0, win_w, "Downloads and seeding", print_torrent);
 }
 
 static void lyrics_follow_player(void)
