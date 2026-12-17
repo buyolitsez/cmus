@@ -135,7 +135,10 @@ static void parse(const char *buf)
 		l->id = tab ? xstrndup(buf, tab - buf) : xstrdup("");
 		l->text = tab ? xstrndup(tab + 1, eol - tab - 1) : xstrndup(buf, eol - buf);
 		list_add_tail(&l->node, &torrents_head);
-		if (sel_id && *sel_id && !strcmp(sel_id, l->id))
+		if (sel_id && *sel_id && strcmp(sel_id, "#") && !strcmp(sel_id, l->id))
+			sel = l;
+		/* at first the cursor is on the first download or torrent, not on a header */
+		if ((!sel_id || !*sel_id) && !sel && *l->id && strcmp(l->id, "#"))
 			sel = l;
 		buf = *eol ? eol + 1 : eol;
 	}

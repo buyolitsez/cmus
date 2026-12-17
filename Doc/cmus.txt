@@ -1332,8 +1332,9 @@ time_show_leading_zero (true)
 
 torrents_program () [command]
 	Program for the torrents view: "status" prints its lines as
-	"<id><tab><text>", and the *torrent* command runs it with an action and
-	the id of the selected line. See contrib/cmus-b2-seed.
+	"<id><tab><text>" (id "#" draws a section header), and the *torrent*
+	command runs it with an action and the id of the selected line. See
+	contrib/cmus-b2-seed.
 
 tree_width_percent (33) [1-100]
 	Percentage of the window width to use for left pane.
