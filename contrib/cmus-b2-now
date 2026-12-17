@@ -154,14 +154,16 @@ def save_session(h):
 
 def archive(h):
     """Puts the session of the now-playing file h at the top of state/sessions.json, in place of an older entry
-    of the same session or the same album or playlist; at most SESSIONS_MAX are kept."""
+    of the same session or the same album or playlist (or name); at most SESSIONS_MAX are kept."""
     if not h:
         return
     e = {k: v for k, v in h.items() if k not in ("version", "to", "from", "action", "playing")}
     e.setdefault("session", h["time"])
     r = subprocess.run(["rclone", "cat", SESSIONS], capture_output=True)
     sessions = json.loads(r.stdout)["sessions"] if r.returncode == 0 and r.stdout else []
-    sessions = [e] + [s for s in sessions if s.get("session", s["time"]) != e["session"] and not (e.get("source") and s.get("source") == e["source"])]
+    def key(s):  # one entry per album or playlist: what it can be built from, else its name
+        return s.get("source") or "name:" + s.get("name", "")
+    sessions = [e] + [s for s in sessions if s.get("session", s["time"]) != e["session"] and key(s) != key(e)]
     sessions.sort(key=lambda s: -s["time"])
     text = json.dumps({"version": 1, "sessions": sessions[:SESSIONS_MAX]}, indent=1, ensure_ascii=False)
     subprocess.run(["rclone", "rcat", SESSIONS], input=text.encode(), check=True)
