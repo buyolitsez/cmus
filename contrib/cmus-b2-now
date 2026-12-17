@@ -26,6 +26,7 @@ so nothing goes quiet. While this computer plays, the phone's play, pause, skips
 """
 import base64
 import fcntl
+import hashlib
 import json
 import os
 import subprocess
@@ -66,14 +67,19 @@ DEVICE = "mac" if sys.platform == "darwin" else "arch"
 
 # B2 sign-in kept between runs: rclone signs in anew on each call, 2 of its 2.5 s per read
 AUTH = os.path.join(OUT, "b2-auth.json")
+# the file id of the now-playing.json written last from here, removed once a newer one is up
+UPLOADED = os.path.join(OUT, "now-playing-uploaded")
 
 
 def b2_auth(fresh=False):
-    """The download URL and token, from the key of the rclone remote; None when rclone keeps no plain key."""
+    """The API and download URLs, the token and the bucket id, from the key of the rclone remote;
+    None when rclone keeps no plain key."""
     if not fresh:
         try:
             with open(AUTH) as f:
-                return json.load(f)
+                auth = json.load(f)
+            if "api" in auth:
+                return auth
         except (FileNotFoundError, ValueError):
             pass
     r = subprocess.run(["rclone", "config", "dump"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
@@ -84,10 +90,64 @@ def b2_auth(fresh=False):
         "Authorization": "Basic " + base64.b64encode(f"{conf['account']}:{conf['key']}".encode()).decode()})
     with urllib.request.urlopen(req, timeout=15) as resp:
         a = json.load(resp)
-    auth = {"url": a["downloadUrl"], "token": a["authorizationToken"]}
+    auth = {"url": a["downloadUrl"], "api": a["apiUrl"], "token": a["authorizationToken"]}
+    name = REMOTE.split(":", 1)[1].split("/", 1)[0]
+    auth["bucket"] = a.get("allowed", {}).get("bucketId") or next(
+        b["bucketId"] for b in api(auth, "b2_list_buckets", {"accountId": a["accountId"], "bucketName": name})["buckets"])
+    save_auth(auth)
+    return auth
+
+
+def api(auth, call, body):
+    req = urllib.request.Request(f"{auth['api']}/b2api/v2/{call}", json.dumps(body).encode(), {"Authorization": auth["token"]})
+    with urllib.request.urlopen(req, timeout=3) as resp:
+        return json.load(resp)
+
+
+def save_auth(auth):
     with open(os.open(AUTH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
         json.dump(auth, f)
-    return auth
+
+
+def upload(data):
+    """Writes now-playing.json with the kept sign-in and upload URL (~0.7 s), then removes the version it replaces;
+    False when there is no kept sign-in to use. A refused upload URL (expired, or the pod busy) is asked for anew."""
+    key = REMOTE.split(":", 1)[1].split("/", 1)[1]
+    for attempt in range(3):
+        auth = b2_auth(attempt == 2)
+        if not auth:
+            return False
+        try:
+            if "upload" not in auth:
+                up = api(auth, "b2_get_upload_url", {"bucketId": auth["bucket"]})
+                auth["upload"] = [up["uploadUrl"], up["authorizationToken"]]
+                save_auth(auth)
+            url, token = auth["upload"]
+            req = urllib.request.Request(url, data, {
+                "Authorization": token, "X-Bz-File-Name": urllib.parse.quote(key),
+                "Content-Type": "application/json", "X-Bz-Content-Sha1": hashlib.sha1(data).hexdigest()})
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                file_id = json.load(resp)["fileId"]
+        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as e:
+            if isinstance(e, urllib.error.HTTPError) and e.code not in (401, 408, 500, 503):
+                raise
+            auth.pop("upload", None)
+            save_auth(auth)
+            if attempt == 2:
+                raise
+            continue
+        # the bucket keeps every version: only the newest one is worth keeping
+        try:
+            with open(UPLOADED) as f:
+                old = f.read().strip()
+            if old and old != file_id:
+                api(auth, "b2_delete_file_version", {"fileName": key, "fileId": old})
+        except (FileNotFoundError, OSError):
+            pass
+        with open(UPLOADED, "w") as f:
+            f.write(file_id)
+        return True
+    return False
 
 
 def fetch():
@@ -234,7 +294,13 @@ def write(past, queue, position, playing, to=None, frm=None):
         data["to"] = to
     if frm:
         data["from"] = frm
-    subprocess.run(["rclone", "rcat", REMOTE], input=json.dumps(data, indent=1, ensure_ascii=False).encode(), check=True)
+    text = json.dumps(data, indent=1, ensure_ascii=False).encode()
+    try:
+        if upload(text):
+            return
+    except (OSError, ValueError):
+        pass
+    subprocess.run(["rclone", "rcat", REMOTE], input=text, check=True)
     # the bucket keeps every version: only the newest one is worth keeping
     d, name = REMOTE.rsplit("/", 1)
     stem, ext = os.path.splitext(name)
