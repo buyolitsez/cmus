@@ -68,7 +68,6 @@ bind torrents a torrent new
 bind torrents space torrent toggle
 bind torrents D torrent remove
 bind common H filter lastfm_loved
-bind common A filter
 
 bind common mouse_scroll_up_title left-view -n
 bind common mouse_scroll_down_title right-view -n
