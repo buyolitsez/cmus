@@ -24,6 +24,7 @@
 #include "op.h"
 #include "utils.h"
 #include "xmalloc.h"
+#include "list.h"
 #include "debug.h"
 #include "compiler.h"
 #include "options.h"
@@ -127,6 +128,31 @@ static uint64_t now_ms(void)
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
+
+/*
+ * Commands from the UI run in their own thread, in order: opening a file and
+ * filling the buffer over a network mount takes seconds, and the UI must not
+ * wait for them.
+ */
+
+enum cmd_type { CMD_STOP, CMD_PLAY, CMD_PAUSE, CMD_PAUSE_PLAYBACK, CMD_SET_FILE, CMD_PLAY_FILE, CMD_SEEK };
+
+struct cmd {
+	struct list_head node;
+	enum cmd_type type;
+	struct track_info *ti;
+	double offset;
+	int relative;
+	int start_playing;
+};
+
+static LIST_HEAD(cmd_head);
+static pthread_mutex_t cmd_mutex = CMUS_MUTEX_INITIALIZER;
+static pthread_cond_t cmd_cond = PTHREAD_COND_INITIALIZER;
+static pthread_t cmd_thread;
+static int cmd_running = 1;
+
+static void *cmd_loop(void *arg);
 
 /* locking {{{ */
 
@@ -371,8 +397,11 @@ static inline void _file_changed(struct track_info *ti, int reset_seek)
 
 	player_info_priv.ti = ti;
 	player_info_priv.file_changed = 1;
-	if (reset_seek)
+	if (reset_seek) {
+		/* the new track may take seconds to open: not the old track's position meanwhile */
+		player_info_priv.pos = 0;
 		player_info_priv.position_seeked = 0;
+	}
 	player_info_priv_unlock();
 }
 
@@ -985,6 +1014,9 @@ void player_init(void)
 	}
 	BUG_ON(rc);
 
+	rc = pthread_create(&cmd_thread, NULL, cmd_loop, NULL);
+	BUG_ON(rc);
+
 	/* update player_info_priv.cont etc. */
 	player_lock();
 	_player_status_changed();
@@ -994,6 +1026,13 @@ void player_init(void)
 void player_exit(void)
 {
 	int rc;
+
+	cmus_mutex_lock(&cmd_mutex);
+	cmd_running = 0;
+	pthread_cond_signal(&cmd_cond);
+	cmus_mutex_unlock(&cmd_mutex);
+	rc = pthread_join(cmd_thread, NULL);
+	BUG_ON(rc);
 
 	player_lock();
 	consumer_running = 0;
@@ -1009,7 +1048,7 @@ void player_exit(void)
 	buffer_free();
 }
 
-void player_stop(void)
+static void do_stop(void)
 {
 	player_lock();
 	_consumer_stop();
@@ -1018,7 +1057,7 @@ void player_stop(void)
 	player_unlock();
 }
 
-void player_play(void)
+static void do_play(void)
 {
 	int prebuffer;
 
@@ -1038,7 +1077,7 @@ void player_play(void)
 	player_unlock();
 }
 
-void player_pause(void)
+static void do_pause(void)
 {
 	player_lock();
 
@@ -1062,13 +1101,13 @@ void player_pause(void)
 	player_unlock();
 }
 
-void player_pause_playback(void)
+static void do_pause_playback(void)
 {
 	if (consumer_status == CS_PLAYING)
-		player_pause();
+		do_pause();
 }
 
-void player_set_file(struct track_info *ti)
+static void do_set_file(struct track_info *ti)
 {
 	player_lock();
 	_producer_set_file(ti);
@@ -1094,7 +1133,7 @@ out:
 	player_unlock();
 }
 
-void player_play_file(struct track_info *ti)
+static void do_play_file(struct track_info *ti)
 {
 	player_lock();
 	_producer_set_file(ti);
@@ -1133,7 +1172,7 @@ void player_file_changed(struct track_info *ti)
 	_file_changed(ti, 0);
 }
 
-void player_seek(double offset, int relative, int start_playing)
+static void do_seek(double offset, int relative, int start_playing)
 {
 	int stopped = 0;
 	player_lock();
@@ -1217,6 +1256,116 @@ void player_seek(double offset, int relative, int start_playing)
 	}
 	player_unlock();
 }
+
+/* commands {{{ */
+static void add_cmd(enum cmd_type type, struct track_info *ti, double offset, int relative, int start_playing)
+{
+	struct cmd *c, *tmp;
+
+	cmus_mutex_lock(&cmd_mutex);
+	if (type == CMD_SET_FILE || type == CMD_PLAY_FILE) {
+		/* a file that has not started opening yet is replaced by the newer one */
+		list_for_each_entry_safe(c, tmp, &cmd_head, node) {
+			if (c->type != CMD_SET_FILE && c->type != CMD_PLAY_FILE)
+				continue;
+			if (c->type == CMD_PLAY_FILE)
+				type = CMD_PLAY_FILE;
+			list_del(&c->node);
+			track_info_unref(c->ti);
+			free(c);
+		}
+	}
+	c = xnew(struct cmd, 1);
+	c->type = type;
+	c->ti = ti;
+	c->offset = offset;
+	c->relative = relative;
+	c->start_playing = start_playing;
+	list_add_tail(&c->node, &cmd_head);
+	pthread_cond_signal(&cmd_cond);
+	cmus_mutex_unlock(&cmd_mutex);
+}
+
+static void *cmd_loop(void *arg)
+{
+	cmus_mutex_lock(&cmd_mutex);
+	while (cmd_running) {
+		struct cmd *c;
+
+		if (list_empty(&cmd_head)) {
+			pthread_cond_wait(&cmd_cond, &cmd_mutex);
+			continue;
+		}
+		c = list_entry(cmd_head.next, struct cmd, node);
+		list_del(&c->node);
+		cmus_mutex_unlock(&cmd_mutex);
+
+		switch (c->type) {
+		case CMD_STOP:
+			do_stop();
+			break;
+		case CMD_PLAY:
+			do_play();
+			break;
+		case CMD_PAUSE:
+			do_pause();
+			break;
+		case CMD_PAUSE_PLAYBACK:
+			do_pause_playback();
+			break;
+		case CMD_SET_FILE:
+			do_set_file(c->ti);
+			break;
+		case CMD_PLAY_FILE:
+			do_play_file(c->ti);
+			break;
+		case CMD_SEEK:
+			do_seek(c->offset, c->relative, c->start_playing);
+			break;
+		}
+		free(c);
+		cmus_mutex_lock(&cmd_mutex);
+	}
+	cmus_mutex_unlock(&cmd_mutex);
+	return NULL;
+}
+
+void player_stop(void)
+{
+	add_cmd(CMD_STOP, NULL, 0, 0, 0);
+}
+
+void player_play(void)
+{
+	add_cmd(CMD_PLAY, NULL, 0, 0, 0);
+}
+
+void player_pause(void)
+{
+	add_cmd(CMD_PAUSE, NULL, 0, 0, 0);
+}
+
+void player_pause_playback(void)
+{
+	add_cmd(CMD_PAUSE_PLAYBACK, NULL, 0, 0, 0);
+}
+
+void player_set_file(struct track_info *ti)
+{
+	add_cmd(CMD_SET_FILE, ti, 0, 0, 0);
+}
+
+void player_play_file(struct track_info *ti)
+{
+	add_cmd(CMD_PLAY_FILE, ti, 0, 0, 0);
+}
+
+void player_seek(double offset, int relative, int start_playing)
+{
+	add_cmd(CMD_SEEK, NULL, offset, relative, start_playing);
+}
+
+/* commands }}} */
 
 /*
  * change output plugin without stopping playback
