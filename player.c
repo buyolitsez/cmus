@@ -397,8 +397,11 @@ static inline void _file_changed(struct track_info *ti, int reset_seek)
 
 	player_info_priv.ti = ti;
 	player_info_priv.file_changed = 1;
-	if (reset_seek)
+	if (reset_seek) {
+		/* the new track may take seconds to open: not the old track's position meanwhile */
+		player_info_priv.pos = 0;
 		player_info_priv.position_seeked = 0;
+	}
 	player_info_priv_unlock();
 }
 
