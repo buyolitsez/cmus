@@ -14,7 +14,8 @@ If cmus is running, replaces the library and reloads the likes and ratings.
 
 With --likes only state/likes.json and state/ratings.json are fetched and
 reloaded when they changed, and the library only when the catalog changed;
-contrib/cmus-b2-likes.timer runs that every minute. Tracks deleted on the phone
+contrib/cmus-b2-likes.timer runs that every minute. With --no-library too, a
+changed catalog is left for a later run. Tracks deleted on the phone
 are listed in state/deleted.tsv: then their copies in --music go to the trash.
 Without --likes the library is reloaded now, as `u` in cmus does
 (":bind common u shell <repo>/contrib/cmus-b2"), with messages in cmus.
@@ -35,6 +36,7 @@ p.add_argument("--mount", default="~/b2music", help="where music/ of the bucket 
 p.add_argument("--out", default="~/.cache/cmus-b2")
 p.add_argument("--music", default="~/Music", help="local copies of the bucket's music/ (download_dir)")
 p.add_argument("--likes", action="store_true", help="only fetch and reload the likes and ratings")
+p.add_argument("--no-library", action="store_true", help="with --likes: leave the library as it is after a new catalog")
 a = p.parse_args()
 mount = os.path.expanduser(a.mount)
 out = os.path.expanduser(a.out)
@@ -87,7 +89,7 @@ cmus_pids = subprocess.run(["pgrep", "-x", "cmus"], capture_output=True, text=Tr
 lib_pl = os.path.join(os.environ.get("CMUS_HOME") or os.path.expanduser("~/.config/cmus"), "lib.pl")
 stale = cmus_pids and built_pid not in cmus_pids and os.path.exists(lib_pl) and built_mtime \
     and os.path.getmtime(lib_pl) < built_mtime
-if a.likes and (catalog_stamp != built or stale):
+if a.likes and not a.no_library and (catalog_stamp != built or stale):
     a.likes = False
     if not os.path.isdir(mount) or not os.listdir(mount):
         sys.exit(f"{mount} is not mounted: systemctl --user start rclone-b2music")
