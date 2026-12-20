@@ -115,7 +115,8 @@ contrib/cmus-b2                                # catalog and likes -> ~/.cache/c
 
 Lyrics (view 8, synced LRC lines are highlighted): `:set lyrics_program=<repo>/contrib/cmus-b2-lyrics` and, with an
 existing autosave, `:bind common 8 view lyrics`. Bucket tracks use the lyrics `cmus-b2` saved from `lyrics/`, local
-files a `.lrc` next to them or the lyrics tag (needs `python-mutagen`).
+files a `.lrc` next to them or the lyrics tag (needs `python-mutagen`). Without synced lyrics there, the track is
+looked up on lrclib.net in the background, as in the app; answers are cached in `~/.cache/cmus-b2/lyrics-online`.
 
 Light theme like the app: `:colorscheme b2` (colors and row formats with ♥ for likes, ↓ for downloaded tracks and ★ for
 album ratings).
