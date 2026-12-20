@@ -19,8 +19,10 @@ Recently played; whatever played on another device stops.
 from where it stopped, and puts the rest of that queue into the cmus play queue:
 ":bind common R shell cmus-b2-now --resume".
 
-Like Spotify Connect: "cmus-b2-now --to-phone" has the phone play on from there once the app is open
-(":bind common W shell cmus-b2-now --to-phone"), and Mac / Arch in the phone's device list has this watcher play
+Like Spotify Connect: "cmus-b2-now --to phone" (or mac, arch, or their first letters) has that device play on
+the session from where it is now: from here while cmus plays, else from wherever it played last. The phone plays
+once the app is open, a computer once its watcher sees it (":bind common W push shell cmus-b2-now --to ", then
+p, m or a and Enter). Mac / Arch in the phone's device list has this watcher play
 on here what the phone played or the other computer plays. The one that played before stops once the other plays,
 so nothing goes quiet. While this computer plays, the phone's play, pause, skips and seeks act here.
 """
@@ -51,8 +53,8 @@ PENDING = os.path.join(OUT, "history-pending.tsv")
 SHARED = os.path.join(OUT, "now-playing-shared.json")
 # the files a resume put into the cmus play queue
 RESUMED = os.path.join(OUT, "now-playing-resumed.json")
-# there while --to-phone writes: asks the phone to play on
-TO_PHONE = os.path.join(OUT, "now-playing-to-phone")
+# the device --to asks to play on, while the hook writes that
+TO = os.path.join(OUT, "now-playing-to")
 # the device cmus took the queue over from on its ask, and the file it plays: each play of that file written has it stop
 FROM = os.path.join(OUT, "now-playing-from")
 # there while resume() starts a track and seeks: the play cmus reports before the seek is not written
@@ -392,7 +394,7 @@ def hook(args):
         prev_time = 0
     q = query()
     file = q.get("file", "")
-    to_phone = take(TO_PHONE) is not None
+    to = take(TO)
     # Kept while the file it came with plays: the device it names stops on whichever write of that play it sees first.
     frm = None
     try:
@@ -427,7 +429,7 @@ def hook(args):
         tid, t = next(((tid, t) for tid, k, t, _ in tracks if k == key), (None, None))
         listen(tid, t and t["duration"], status == "playing")
         # a plain pause after another device wrote (it took over from here) is not written over its play
-        if tid and not quiet and not resuming and (status == "playing" or to_phone or wrote_last(fetch())):
+        if tid and not quiet and not resuming and (status == "playing" or to or wrote_last(fetch())):
             old = None
             if status == "playing":
                 leave_resumed(tid, file)
@@ -440,7 +442,7 @@ def hook(args):
                         frm = old["device"]
             roots = (q.get("set bucket_dir"), q.get("set download_dir"))
             write(played(tid, tracks), [tid] + upcoming(tid, roots, tracks), float(q.get("position", 0)), status == "playing",
-                  "phone" if to_phone else None, frm)
+                  to, frm)
             archive(old)
     # while cmus does not play, the status line shows what the phone plays; while it plays, the phone may take over
     subprocess.Popen([sys.argv[0], "--watch"], start_new_session=True, stdin=subprocess.DEVNULL,
@@ -522,15 +524,58 @@ def watch():
     return 0
 
 
-def to_phone():
-    """Asks the phone to play on from here; cmus plays until it does, so nothing goes quiet in between."""
-    if query().get("status") != "playing":
-        cmus("-C", "echo Nothing plays here")
+DEVICES = ("phone", "mac", "arch")
+
+
+def send_to(name):
+    """Has the device play on the session, like Spotify Connect: what plays here, else what played last wherever.
+    The device that plays now goes on until the other one does."""
+    to = next((d for d in DEVICES if d.startswith(name.lower())), None) if name else None
+    if not to:
+        cmus("-C", "echo Play on: p (phone), m (Mac) or a (Arch)")
         return 1
-    open(TO_PHONE, "w").close()
-    hook(["status", "playing"])
-    cmus("-C", "echo Continues on the phone once the app is open")
-    return 0
+    if query().get("status") == "playing":
+        if to == DEVICE:
+            cmus("-C", "echo Plays here already")
+            return 0
+        with open(TO, "w") as f:
+            f.write(to)
+        hook(["status", "playing"])
+    else:
+        h = fetch()
+        if not h:
+            cmus("-C", "echo Nothing to continue")
+            return 1
+        if h["device"] == to and h.get("playing"):
+            cmus("-C", f"echo Plays on {to.capitalize()} already")
+            return 0
+        if to == DEVICE:
+            if resume(h, frm=h["device"] if h.get("playing") else None):
+                return 1
+            hook(["status", "playing"])
+            return 0
+        # Relayed as it stands, moved on to now: the device playing it stops once the other one plays.
+        duration = next((t["duration"] for tid, _, t, _ in catalog_tracks() if tid == h["track"]), 0)
+        data = {k: v for k, v in h.items() if k not in ("to", "from", "action")}
+        data.update(position_ms=int(position_now(h, duration) * 1000), time=int(time.time() * 1000), device=DEVICE, to=to)
+        if h.get("playing"):
+            data["from"] = h["device"]
+        text = json.dumps(data, indent=1, ensure_ascii=False).encode()
+        if not upload(text):
+            subprocess.run(["rclone", "rcat", REMOTE], input=text, check=True)
+    if to == "phone":
+        cmus("-C", "echo Continues on the phone once the app is open")
+        return 0
+    name = to.capitalize()
+    cmus("-C", f"echo Starting on {name}…")
+    for _ in range(15):
+        time.sleep(1)
+        h = fetch()
+        if h and h["device"] == to and h.get("playing"):
+            cmus("-C", f"echo Plays on {name}")
+            return 0
+    cmus("-C", f"echo {name} didn't answer: is cmus running there?")
+    return 1
 
 
 def file_of(key, bucket):
@@ -599,7 +644,9 @@ if __name__ == "__main__":
         if sys.argv[1:2] == ["--watch"]:
             sys.exit(watch())
         if sys.argv[1:2] == ["--to-phone"]:
-            sys.exit(to_phone())
+            sys.exit(send_to("phone"))
+        if sys.argv[1:2] == ["--to"]:
+            sys.exit(send_to(sys.argv[2] if len(sys.argv) > 2 else ""))
         if sys.argv[1:2] == ["--resume"]:
             if resume(fetch()):
                 sys.exit(1)
