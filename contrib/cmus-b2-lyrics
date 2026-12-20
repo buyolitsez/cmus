@@ -3,41 +3,153 @@
 
 Tracks from the bucket mount: the lyrics that contrib/cmus-b2 saved from the
 bucket's lyrics/. Local files: a .lrc file next to the track, else the lyrics tag.
+
+As in the b2-player app, without synced lyrics in the tags the track is looked up
+on lrclib.net. That runs in the background: cmus shows "Searching lrclib.net..."
+(or the plain lyrics from the tags) and reloads the lyrics view when the answer
+comes. Answers, also "nothing found", are kept in ~/.cache/cmus-b2/lyrics-online.
+What lrclib adds to a bucket track is uploaded to found-lyrics/ in the bucket, as
+the app does, so that tools/fetch-lyrics.py of b2-player writes it into the file.
 """
+import hashlib
+import json
 import os
+import re
+import subprocess
 import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 
 MOUNT = os.path.expanduser(os.environ.get("CMUS_B2_MOUNT", "~/b2music"))
 CACHE = os.path.expanduser(os.environ.get("CMUS_B2_CACHE", "~/.cache/cmus-b2"))
+REMOTE = "b2music:buyolitsez-music"
+ONLINE = os.path.join(CACHE, "lyrics-online")
+RETRY = 600  # seconds before lrclib.net is asked again after a network error
+SYNCED = re.compile(r"^\[\d+:\d+(?:[.:]\d+)?]", re.M)
 
-path = sys.argv[1]
-if path.startswith("cue://"):
-    sys.exit()
-if path.startswith(MOUNT + "/"):
-    candidates = [os.path.join(CACHE, "lyrics", os.path.relpath(path, MOUNT) + ".lrc")]
-else:
-    candidates = [os.path.splitext(path)[0] + ".lrc"]
-for c in candidates:
-    if os.path.isfile(c):
-        sys.stdout.write(open(c, encoding="utf-8", errors="replace").read())
-        sys.exit()
-if path.startswith(MOUNT + "/"):
-    sys.exit()
 
-try:
-    import mutagen
-    f = mutagen.File(path)
-except Exception:
-    sys.exit()
-if f is None or not f.tags:
-    sys.exit()
-tags = f.tags
-for key in ("lyrics", "unsyncedlyrics", "LYRICS", "UNSYNCEDLYRICS", "\xa9lyr"):
-    if key in tags:
-        v = tags[key]
-        sys.stdout.write(v[0] if isinstance(v, list) else str(v))
-        sys.exit()
-for k in getattr(tags, "keys", lambda: [])():
-    if k.startswith("USLT"):
-        sys.stdout.write(str(tags[k]))
-        sys.exit()
+def local_lyrics(path):
+    if path.startswith("cue://"):
+        return ""
+    in_bucket = path.startswith(MOUNT + "/")
+    lrc = os.path.join(CACHE, "lyrics", os.path.relpath(path, MOUNT) + ".lrc") if in_bucket else os.path.splitext(path)[0] + ".lrc"
+    if os.path.isfile(lrc):
+        return open(lrc, encoding="utf-8", errors="replace").read()
+    if in_bucket:
+        return ""
+    try:
+        import mutagen
+        tags = mutagen.File(path).tags
+    except Exception:
+        return ""
+    if not tags:
+        return ""
+    for key in ("lyrics", "unsyncedlyrics", "LYRICS", "UNSYNCEDLYRICS", "\xa9lyr"):
+        if key in tags:
+            v = tags[key]
+            return v[0] if isinstance(v, list) else str(v)
+    for k in getattr(tags, "keys", lambda: [])():
+        if k.startswith("USLT"):
+            return str(tags[k])
+    return ""
+
+
+def playing():
+    """File, duration, tags and options of the playing track from cmus-remote -Q."""
+    q = {"tag": {}, "set": {}}
+    out = subprocess.run(["cmus-remote", "-Q"], capture_output=True, text=True).stdout
+    for line in out.splitlines():
+        k, _, v = line.partition(" ")
+        if k in ("tag", "set"):
+            name, _, v = v.partition(" ")
+            q[k][name] = v
+        else:
+            q[k] = v
+    return q
+
+
+def request(url):
+    """Body for 200, None for 404; other statuses and network errors raise."""
+    req = urllib.request.Request(url, headers={"User-Agent": "cmus-b2 (github.com/buyolitsez/cmus)"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return r.read().decode("utf-8")
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise
+
+
+def lrclib(artist, title, album, duration):
+    """Synced lyrics if lrclib.net has them, else plain, else "". Exact match first, then a search with a duration check."""
+    q = {"artist_name": artist, "track_name": title, "album_name": album, "duration": int(duration)}
+    hit = request("https://lrclib.net/api/get?" + urllib.parse.urlencode(q))
+    hit = json.loads(hit) if hit else None
+    if not hit:
+        found = request("https://lrclib.net/api/search?" + urllib.parse.urlencode({"track_name": title, "artist_name": artist}))
+        hit = next((o for o in json.loads(found or "[]") if abs((o.get("duration") or 0) - duration) < 5), None)
+    if not hit:
+        return ""
+    return hit.get("syncedLyrics") or hit.get("plainLyrics") or ""
+
+
+def search(path, local, cached, failed):
+    q = playing()
+    if q.get("file") != path:
+        return
+    t = q["tag"]
+    if not t.get("artist") or not t.get("title"):
+        return
+    try:
+        text = lrclib(t["artist"], t["title"], t.get("album", ""), float(q.get("duration") or 0))
+    except Exception as e:
+        open(failed, "w").write(str(e))
+        subprocess.run(["cmus-remote", "-C", f"echo lrclib.net: {e}"], capture_output=True)
+        text = None
+    else:
+        with open(cached + ".tmp", "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(cached + ".tmp", cached)
+        if text and (SYNCED.search(text) or not local) and path.startswith(MOUNT + "/"):
+            rel = os.path.relpath(path, MOUNT)
+            body = json.dumps({"path": rel, "artist": t["artist"], "title": t["title"], "lyrics": text}, ensure_ascii=False, indent=1)
+            name = hashlib.sha1(rel.encode()).hexdigest()[:20]
+            subprocess.run(["rclone", "rcat", f"{REMOTE}/found-lyrics/{name}.json"], input=body.encode(), capture_output=True)
+    q = playing()
+    if q.get("file") == path:
+        # setting lyrics_program again reloads the lyrics view (the cache or the .failed mark keep it from searching again)
+        subprocess.run(["cmus-remote", "-C", "set lyrics_program=" + q["set"].get("lyrics_program", sys.argv[0])], capture_output=True)
+
+
+def main():
+    path = sys.argv[1]
+    local = local_lyrics(path)
+    if SYNCED.search(local):
+        sys.stdout.write(local)
+        return
+    os.makedirs(ONLINE, exist_ok=True)
+    key = hashlib.sha1(path.encode()).hexdigest()[:20]
+    cached = os.path.join(ONLINE, key + ".lrc")
+    failed = os.path.join(ONLINE, key + ".failed")
+    if os.path.exists(cached):
+        online = open(cached, encoding="utf-8", errors="replace").read()
+        sys.stdout.write(online if SYNCED.search(online) or not local else local)
+        return
+    if os.path.exists(failed) and time.time() - os.path.getmtime(failed) < RETRY:
+        sys.stdout.write(local)
+        return
+    sys.stdout.write(local or "Searching lrclib.net...")
+    sys.stdout.flush()
+    # cmus waits for stdout to close: the search goes on in a detached child
+    if os.fork():
+        return
+    os.setsid()
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1, 2):
+        os.dup2(null, fd)
+    search(path, local, cached, failed)
+
+
+main()
