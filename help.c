@@ -115,11 +115,11 @@ static void help_add_defaults(void)
 	help_add_text("---------");
 	help_add_text("y                like (synced with the phone)");
 	help_add_text("a                add to the marked playlist (synced with the phone)");
-	help_add_text("H / A            show only liked / show all");
+	help_add_text("H                show only liked / show all again");
 	help_add_text("u                update the library from the catalog now");
 	help_add_text("d                download to ~/Music");
 	help_add_text("X                delete from the bucket (asks first)");
-	help_add_text("K                tag with Picard (track, album or artist)");
+	help_add_text("K                tag with Picard (track, album or artist; Arch)");
 	help_add_text("R                continue what played last (phone, Mac or Arch)");
 	help_add_text("W p/m/a Enter    play on the phone, Mac or Arch (like Spotify Connect)");
 	help_add_text("O                assistant (cmus-b2-ask)");
@@ -127,6 +127,7 @@ static void help_add_defaults(void)
 	help_add_text("0                bucket folders: arrows open/close, p play, X delete");
 	help_add_text("8 / 9            lyrics / downloads and torrents (a add, space seed, D remove)");
 	help_add_text("* 8 Enter        rate the selected albums 1-10");
+	help_add_text("S                release on rutracker (Arch)");
 	help_add_text(":filter rating>=8      albums rated 8 and up (rating=-1: unrated)");
 	help_add_text(":filter downloaded     tracks with a copy in ~/Music");
 	help_add_text("");
