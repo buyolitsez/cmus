@@ -1664,7 +1664,7 @@ void update_filterline(void)
 			gbuf_addf(&buf, "filter: %s", lib_filter_str);
 		if (lib_live_filter)
 			gbuf_addf(&buf, "%sfiltered: %s", buf.len ? "  " : "", lib_live_filter);
-		w = clamp(u_str_width(buf.buffer) + 2, win_w/4, win_w/2);
+		w = min_i(u_str_width(buf.buffer) + 2, win_w/2);
 		sprint(LINES-4, win_w-w, buf.buffer, w);
 	}
 }
