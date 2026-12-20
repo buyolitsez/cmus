@@ -620,6 +620,12 @@ def resume(h, skip_finished=False, frm=None):
                 break
             time.sleep(0.1)
         cmus("-C", f"seek {int(position)}")
+        # Written at once, not after the hooks cmus started meanwhile (each reads the catalog, seconds in all):
+        # the device that played stops as soon as this one plays.
+        try:
+            write(h.get("past", []), h.get("queue") or [h["track"]], position, True, frm=frm)
+        except (OSError, ValueError, subprocess.CalledProcessError):
+            pass
     finally:
         os.remove(RESUMING)
     # The rest of the queue goes into the play queue. cmus goes on with the album after it anyway,
