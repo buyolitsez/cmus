@@ -132,8 +132,10 @@ track cmus stands paused on goes on with the phone's queue and position instead;
 takes the phone's queue over at once. Tracks heard there for half their length or 4 minutes go into
 `state/history.tsv` with `mac` or `arch` after the track id, next to the phone's plays marked `phone`.
 
-Like Spotify Connect: `:bind common W shell <repo>/contrib/cmus-b2-now --to-phone` has the phone play on from there
-once the app is open, and cmus plays until it does; Play on Mac / Arch in the app's Now Playing menu has cmus there
+Like Spotify Connect: `:bind common W push shell <repo>/contrib/cmus-b2-now --to ` lets `W`, then `p`, `m` or `a`
+and Enter have the phone, the Mac or Arch play on: what cmus plays here, or else the session where it played last
+(so Arch can start on the Mac what the phone paused). The phone plays once the app is open, a computer once its cmus
+watcher sees it, and the device that played goes on until the other one does; Play on Mac / Arch in the app's Now Playing menu has cmus there
 play on from the phone's spot, and the phone plays until cmus does. Play on the phone while it shows cmus playing
 pauses cmus once the phone plays (`cmus-b2-now --watch`, started by the hook and by `cmus-b2 --likes`, reads the file
 every 2 s while cmus plays and every 5 s while it does not).

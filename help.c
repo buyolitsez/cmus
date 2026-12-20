@@ -121,6 +121,7 @@ static void help_add_defaults(void)
 	help_add_text("X                delete from the bucket (asks first)");
 	help_add_text("K                tag with Picard (track, album or artist)");
 	help_add_text("R                continue what played last (phone, Mac or Arch)");
+	help_add_text("W p/m/a Enter    play on the phone, Mac or Arch (like Spotify Connect)");
 	help_add_text("O                assistant (cmus-b2-ask)");
 	help_add_text("T                add albums: torrent, YouTube Music (p listen, s stop), Tab Soulseek, then Picard");
 	help_add_text("0                bucket folders: arrows open/close, p play, X delete");
