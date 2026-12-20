@@ -408,8 +408,11 @@ def hook(args):
     quiet = status != "playing" and take(QUIET) is not None
     # still seeking: the right spot is written once the seek is done
     resuming = status == "playing" and os.path.exists(RESUMING) and time.time() - os.path.getmtime(RESUMING) < 30
+    # A track chosen on a paused or stopped cmus is reported first as paused or stopped while it opens, then as playing:
+    # the paused track is kept, so its play is not taken for play on the paused one, which went on with another device.
+    paused_file = prev_file if status != "playing" and prev_pid == pid and prev_status in ("paused", "stopped") else file
     with open(STATE, "w") as f:
-        f.write(f"{pid} {status} {file}\n")
+        f.write(f"{pid} {status} {paused_file}\n")
     # The next track began while the phone took over from here, before the watcher saw it: pause instead of writing over that.
     if status == "playing" and prev_pid == pid and prev_status == "playing" and taken_over(fetch(), prev_time):
         open(QUIET, "w").close()
