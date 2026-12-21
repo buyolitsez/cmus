@@ -143,7 +143,7 @@ def split(images):
         for n in os.listdir(os.path.join(roots[0], d)):
             if n.lower().endswith(".cue") or f"{d}/{n}" == image:
                 subprocess.run(["rclone", "deletefile", f"{a.remote}/music/{d}/{n}"], check=True)  # hides it on B2
-        subprocess.run(["rclone", "deletefile", f"{a.remote}/lite/{image}.opus"], capture_output=True)
+        subprocess.run(["rclone", "deletefile", f"{a.remote}/lite/{image}.mp4"], capture_output=True)
     print("Publishing the catalog...")
     subprocess.run([os.path.join(tools, "publish-catalog.sh")], check=True, env={**os.environ, "LITE": "0"})
     # moves nothing in the bucket (the old ids are no files), only the likes, playlists and history
