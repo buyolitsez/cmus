@@ -87,7 +87,7 @@ SLSKD = "http://127.0.0.1:5030/api/v0/"
 SLSKD_ENV = os.path.expanduser("~/.config/cmus-b2/slskd.env")  # the Soulseek account
 REJECTED = os.path.expanduser("~/.local/share/cmus-b2/slsk-rejected.json")  # "user\tfolder": why check_album failed it
 job_status = None  # the status file, in a background download
-job_made = []  # the albums a background download has put in the music folder before adding them
+job_made = []  # the albums a background download has made before adding them
 os.environ.setdefault("ESCDELAY", "25")  # Esc quits at once
 
 
@@ -793,8 +793,9 @@ def discard(folder):
 
 
 def run_job(d):
-    """A background download: downloads the albums, then adds them one job at a time (the catalog is
-    published by one at once). Soulseek albums with files that did not download are skipped, and so are
+    """A background download: downloads the albums into the job's folder, then adds them one job at a time:
+    they reach the music folder only then, as publish-catalog.sh fails on files there that are not in the
+    bucket yet. Soulseek albums with files that did not download are skipped, and so are
     albums that fail check_album; a torrent's are kept in the music folder, as they are, to decide by hand."""
     global job_status
     job_status = os.path.join(d, "status")
@@ -819,7 +820,7 @@ def run_job(d):
             filling(incoming, incoming + ".resume")
             download(torrent, [i for x in job["albums"] for i in x["files"]], incoming, incoming + ".resume")
         for x in job["albums"]:
-            folder = os.path.join(music, x["target"])
+            folder = os.path.join(d, "albums", x["target"])
             job_made.append(folder)
             print(f"Downloading {x['target']}")
             if torrent:
@@ -845,23 +846,29 @@ def run_job(d):
                     continue
             problems, ns = check_album(folder, remove=not torrent)  # a torrent's files are seeded as they are
             if problems:
-                if not torrent:
+                if torrent:
+                    os.makedirs(os.path.dirname(os.path.join(music, x["target"])), exist_ok=True)
+                    shutil.move(folder, os.path.join(music, x["target"]))
+                else:
                     discard(folder)
                 if job["source"] == "Soulseek":
                     reject(x["user"], x["files"], problems[0])
                 skipped.append(f"{os.path.basename(x['target'])} ({problems[0]}"
-                               + (f"; its files are left in {folder}, not uploaded" if torrent else "") + ")")
+                               + (f"; its files are left in {os.path.join(music, x['target'])}, not uploaded" if torrent else "") + ")")
                 continue
             notes += ns
             plan[x["target"]] = x["target"]
         signal.signal(signal.SIGTERM, signal.SIG_IGN)  # adding to the library is not stopped halfway
         open(os.path.join(d, "adding"), "w").close()
-        job_made.clear()  # the albums stay in the music folder from here, as they did before
+        job_made.clear()  # the albums stay from here, as they did before
         filling(*([incoming, incoming + ".resume"] if torrent else []))
         if plan:
             say("waiting for another album to be added")
             with open(os.path.join(JOBS, "upload.lock"), "w") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
+                for target in plan:
+                    os.makedirs(os.path.dirname(os.path.join(music, target)), exist_ok=True)
+                    shutil.move(os.path.join(d, "albums", target), os.path.join(music, target))
                 upload(plan, job["tag"])
             if torrent:
                 seed(d, torrent, incoming, [x for x in job["albums"] if x["target"] in plan])
