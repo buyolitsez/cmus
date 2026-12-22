@@ -147,7 +147,7 @@ def move(pair):
         subprocess.run(["rclone", "move", f"{a.remote}/lite/{old}", f"{a.remote}/lite/{new}"], capture_output=True)
     elif kinds[old] == "file":
         rclone("moveto", f"{a.remote}/music/{old}", f"{a.remote}/music/{new}", capture_output=True)
-        subprocess.run(["rclone", "moveto", f"{a.remote}/lite/{old}.opus", f"{a.remote}/lite/{new}.opus"],
+        subprocess.run(["rclone", "moveto", f"{a.remote}/lite/{old}.mp4", f"{a.remote}/lite/{new}.mp4"],
                        capture_output=True)
 
 
