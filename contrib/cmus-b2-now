@@ -53,7 +53,7 @@ PENDING = os.path.join(OUT, "history-pending.tsv")
 SHARED = os.path.join(OUT, "now-playing-shared.json")
 # the files a resume put into the cmus play queue
 RESUMED = os.path.join(OUT, "now-playing-resumed.json")
-# the device --to asks to play on, while the hook writes that
+# the device --to asked to play on, in each write until it had the time to see one: a next track may begin just then
 TO = os.path.join(OUT, "now-playing-to")
 # the device cmus took the queue over from on its ask, and the file it plays: each play of that file written has it stop
 FROM = os.path.join(OUT, "now-playing-from")
@@ -417,7 +417,13 @@ def hook(args):
     # stopped and at once as playing, and the two scripts can get here the other way around.
     status = q.get("status") or (args[args.index("status") + 1] if "status" in args else "")
     file = q.get("file", "")
-    to = take(TO)
+    to = None
+    if os.path.exists(TO):
+        if status == "playing" and time.time() - os.path.getmtime(TO) < 15:
+            with open(TO) as f:
+                to = f.read()
+        else:
+            os.remove(TO)
     # Kept while the file it came with plays: the device it names stops on whichever write of that play it sees first.
     frm = None
     try:
