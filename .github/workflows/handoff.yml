@@ -1,7 +1,9 @@
 name: Handoff
 
 # Two of this cmus and the released b2-player app hand playback over to each other, see handoff-test/ in b2-player.
-on: pull_request
+on:
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
