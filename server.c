@@ -75,6 +75,7 @@ static int cmd_status(struct client *client)
 		"repeat_current",
 		"shuffle",
 		"softvol",
+		"stop_after_queue",
 		NULL
 	};
 	const struct track_info *ti;
