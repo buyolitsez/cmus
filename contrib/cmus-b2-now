@@ -64,7 +64,8 @@ QUIET = os.path.join(OUT, "now-playing-quiet")
 # the session cmus plays: when it was started, its name and what it can be built from again (see SavedQueue in the app)
 SESSION = os.path.join(OUT, "now-playing-session.json")
 QUEUE_MAX, PAST_MAX = 200, 100  # as in the app
-DEVICE = "mac" if sys.platform == "darwin" else "arch"
+# CMUS_B2_DEVICE: both computers on one machine, in the handoff tests of b2-player
+DEVICE = os.environ.get("CMUS_B2_DEVICE") or ("mac" if sys.platform == "darwin" else "arch")
 
 
 # B2 sign-in kept between runs: rclone signs in anew on each call, 2 of its 2.5 s per read
@@ -381,7 +382,6 @@ def wrote_last(h):
 def hook(args):
     """status_display_program: on play of the paused track go on with what the phone played later,
     write on play and on pause or stop after playing; the watcher tells about the phone."""
-    status = args[args.index("status") + 1] if "status" in args else ""
     os.makedirs(OUT, exist_ok=True)
     # one status change at a time, so the uploads land in order
     lock = open(STATE + ".lock", "w")
@@ -398,6 +398,9 @@ def hook(args):
         prev_pid = prev_status = prev_file = ""
         prev_time = 0
     q = query()
+    # What cmus does now, not what it said when it started this script: a track chosen while stopped is reported as
+    # stopped and at once as playing, and the two scripts can get here the other way around.
+    status = q.get("status") or (args[args.index("status") + 1] if "status" in args else "")
     file = q.get("file", "")
     to = take(TO)
     # Kept while the file it came with plays: the device it names stops on whichever write of that play it sees first.
@@ -448,6 +451,8 @@ def hook(args):
                     save_session({"session": int(time.time() * 1000), "name": al.get("title", ""), "source": "album:" + al["id"]})
                     if old and old.get("playing") and old["device"] != DEVICE and not frm:
                         frm = old["device"]
+                        with open(FROM, "w") as f:
+                            f.write(f"{frm}\n{file}")
             roots = (q.get("set bucket_dir"), q.get("set download_dir"))
             write(played(tid, tracks), [tid] + upcoming(tid, roots, tracks), float(q.get("position", 0)), status == "playing",
                   to, frm)
