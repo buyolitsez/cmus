@@ -232,12 +232,15 @@ def play_queue():
     path = os.path.join(OUT, "now-playing-queue")
     if os.path.exists(path):
         os.remove(path)
-    cmus("-C", f"save -q {path}")
-    try:
-        with open(path) as f:
-            return f.read().splitlines()
-    except FileNotFoundError:
-        return []
+    # cmus writes no file while tracks are still being added to the queue
+    for _ in range(50):
+        cmus("-C", f"save -q {path}")
+        try:
+            with open(path) as f:
+                return f.read().splitlines()
+        except FileNotFoundError:
+            time.sleep(0.2)
+    return []
 
 
 def leave_resumed(tid, file):
@@ -255,7 +258,9 @@ def leave_resumed(tid, file):
 def upcoming(tid, roots, tracks):
     """The tracks after tid as cmus will play them: its play queue, then the rest of the album."""
     ids = {k: i for i, k, _, _ in tracks}
-    return [ids[k] for k in (key_of(f, roots) for f in play_queue()) if k in ids] + album_rest(tracks, tid)
+    queue = [ids[k] for k in (key_of(f, roots) for f in play_queue()) if k in ids]
+    queued = set(queue)
+    return queue + [i for i in album_rest(tracks, tid) if i not in queued]
 
 
 def save_session(h):
@@ -591,6 +596,14 @@ def file_of(key, bucket):
     return os.path.join(bucket, key)
 
 
+def plays_album(q, files):
+    """Whether cmus goes on through files, a track and the rest of its album, by itself: not with shuffle over tracks or
+    the sorted view, nor when a library filter (H) hides some of them."""
+    if q.get("set shuffle") == "tracks" or q.get("set play_sorted") == "true":
+        return False
+    return set(files) <= set(cmus("-C", "save -L -").splitlines())
+
+
 def resume(h, skip_finished=False, frm=None):
     if not h:
         cmus("-C", "echo Nothing to continue")
@@ -615,6 +628,7 @@ def resume(h, skip_finished=False, frm=None):
     position = position_now(h, t["duration"])
     open(RESUMING, "w").close()
     try:
+        cmus("-c", "-q")
         cmus("-C", f"player-play {filename}")
         # over the rclone mount the file takes a moment to open, and a seek before that is lost
         for _ in range(100):
@@ -629,20 +643,24 @@ def resume(h, skip_finished=False, frm=None):
             write(h.get("past", []), h.get("queue") or [h["track"]], position, True, frm=frm)
         except (OSError, ValueError, subprocess.CalledProcessError):
             pass
+        # The rest of the queue goes into the play queue, less the end of it that cmus plays by itself after the queue:
+        # the rest of the album. As one playlist: cmus takes the tracks from its library, without a look at each file on
+        # the mount, which took seconds for a long queue and had the hook write it cut short.
+        rest = [i for i in h.get("queue", [])[1:] if i in by_id]
+        album = album_rest(tracks, h["track"])
+        if plays_album(q, [filename] + [file_of(by_id[i][0], bucket) for i in album]):
+            if rest == album[:len(rest)]:
+                rest = []
+            elif album and rest[-len(album):] == album:
+                rest = rest[:-len(album)]
+        files = [file_of(by_id[i][0], bucket) for i in rest]
+        if files:
+            path = os.path.join(OUT, "now-playing-resume.m3u")
+            with open(path, "w") as f:
+                f.write("".join(f"{x}\n" for x in files))
+            cmus("-q", path)
     finally:
         os.remove(RESUMING)
-    # The rest of the queue goes into the play queue. cmus goes on with the album after it anyway,
-    # so the album's own continuation is left out.
-    rest = [i for i in h.get("queue", [])[1:] if i in by_id]
-    album = album_rest(tracks, h["track"])
-    if rest == album[:len(rest)]:
-        rest = []
-    elif album and rest[-len(album):] == album:
-        rest = rest[:-len(album)]
-    cmus("-c", "-q")
-    files = [file_of(by_id[i][0], bucket) for i in rest]
-    if files:
-        cmus("-q", *files)
     with open(RESUMED, "w") as f:
         json.dump(files, f)
     return 0
