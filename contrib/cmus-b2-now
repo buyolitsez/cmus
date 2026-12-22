@@ -662,12 +662,6 @@ def resume(h, skip_finished=False, frm=None):
                 break
             time.sleep(0.1)
         cmus("-C", f"seek {int(position)}")
-        # Written at once, not after the hooks cmus started meanwhile (each reads the catalog, seconds in all):
-        # the device that played stops as soon as this one plays.
-        try:
-            write(h.get("past", []), h.get("queue") or [h["track"]], position, True, frm=frm)
-        except (OSError, ValueError, subprocess.CalledProcessError):
-            pass
         # The rest of the queue goes into the play queue, unless it is the rest of the album, which cmus plays by itself.
         # As one playlist: cmus takes the tracks from its library, without a look at each file on the mount, which took
         # seconds for a long queue and had the hook write it cut short.
@@ -684,6 +678,13 @@ def resume(h, skip_finished=False, frm=None):
             with open(path, "w") as f:
                 f.write("".join(f"{x}\n" for x in files))
             cmus("-q", path)
+        # Written at once, not after the hooks cmus started meanwhile (each reads the catalog, seconds in all):
+        # the device that played stops as soon as this one plays. But after the queue: a skip before it is there
+        # went to a random track.
+        try:
+            write(h.get("past", []), h.get("queue") or [h["track"]], position, True, frm=frm)
+        except (OSError, ValueError, subprocess.CalledProcessError):
+            pass
     finally:
         os.remove(RESUMING)
     with open(RESUMED, "w") as f:
