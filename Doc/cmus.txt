@@ -497,6 +497,10 @@ invert
 	Inverts the marking of tracks in playlist and queue views. See *mark*
 	and *unmark*.
 
+lib-sync <playlist>
+	Makes the library the same as the playlist: adds and removes only the
+	tracks that differ, so that the cursor stays where it is.
+
 live-filter <simple-filter-expression|short-filter-expression>
 	Like filter, but uses simple filters and shows a preview as you type. It
 	persists even after leaving command mode.

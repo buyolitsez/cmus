@@ -243,8 +243,10 @@ os.replace(library + ".tmp", library)
 print(f"{len(lines)} tracks, {len(loved)} liked")
 
 if cmus_running:
-    subprocess.run(["cmus-remote", "-C", "clear -l"], check=True)
-    subprocess.run(["cmus-remote", "-l", library], check=True)
+    # a cmus started before :lib-sync was added answers with an error
+    if subprocess.run(["cmus-remote", "-C", f"lib-sync {library}"], check=True, capture_output=True).stdout.strip():
+        subprocess.run(["cmus-remote", "-C", "clear -l"], check=True)
+        subprocess.run(["cmus-remote", "-l", library], check=True)
     subprocess.run(["cmus-remote", "-C", f"set lastfm_loved_file={likes_file}"], check=True)
     subprocess.run(["cmus-remote", "-C", f"set album_ratings_file={ratings_file}"], check=True)
     say(f"Library updated: {len(lines)} tracks")
