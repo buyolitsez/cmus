@@ -1305,6 +1305,17 @@ void tree_sel_track(struct tree_track *t, int auto_expand_albums)
 	}
 }
 
+/* moves the cursor of the track window from @from to @to, if that is shown there too */
+void tree_move_sel(struct tree_track *from, struct tree_track *to)
+{
+	struct iter sel;
+
+	if (window_get_sel(lib_track_win, &sel) && iter_to_tree_track(&sel) == from && track_visible(to)) {
+		tree_track_to_track_iter(to, (struct track_iter *)&sel);
+		window_set_sel(lib_track_win, &sel);
+	}
+}
+
 static int album_for_each_track(struct album *album, int (*cb)(void *data, struct track_info *ti),
 		void *data, int reverse)
 {

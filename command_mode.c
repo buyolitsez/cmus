@@ -171,6 +171,16 @@ void view_load(int view, char *arg)
 	}
 }
 
+static void cmd_lib_sync(char *arg)
+{
+	char *name = view_load_prepare(arg);
+
+	if (name) {
+		cmus_add(lib_sync_track, name, FILE_TYPE_PL, JOB_TYPE_LIB, 0, NULL);
+		free(name);
+	}
+}
+
 static void do_save(for_each_ti_cb for_each_ti, const char *arg, char **filenamep,
 		save_ti_cb save_ti)
 {
@@ -2695,6 +2705,7 @@ struct command commands[] = {
 	{ "fset",                  cmd_fset,             1, 1,  expand_fset,          0, 0          },
 	{ "help",                  cmd_help,             0, 0,  NULL,                 0, 0          },
 	{ "invert",                cmd_invert,           0, 0,  NULL,                 0, 0          },
+	{ "lib-sync",              cmd_lib_sync,         1, 1,  expand_load_save,     0, 0          },
 	{ "live-filter",           cmd_live_filter,      0, 1,  NULL,                 0, CMD_LIVE   },
 	{ "load",                  cmd_load,             1, 1,  expand_load_save,     0, 0          },
 	{ "lqueue",                cmd_lqueue,           0, 1,  NULL,                 0, 0          },

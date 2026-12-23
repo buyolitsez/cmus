@@ -17,6 +17,7 @@
  */
 
 #include "lib.h"
+#include "load_dir.h"
 #include "editable.h"
 #include "track_info.h"
 #include "options.h"
@@ -91,7 +92,7 @@ static void album_shuffle_list_remove(struct album *album)
 	rb_erase(&album->shuffle_info.tree_node, &lib_album_shuffle_root);
 }
 
-static void views_add_track(struct track_info *ti)
+static struct tree_track *views_add_track(struct track_info *ti)
 {
 	struct tree_track *track = xnew(struct tree_track, 1);
 
@@ -108,6 +109,7 @@ static void views_add_track(struct track_info *ti)
 	/* the library was reloaded while this track plays: keep playing its album */
 	if (!lib_cur_track && player_info.ti && strcmp(player_info.ti->filename, ti->filename) == 0)
 		lib_cur_track = track;
+	return track;
 }
 
 struct fh_entry {
@@ -115,10 +117,22 @@ struct fh_entry {
 
 	/* ref count is increased when added to this hash */
 	struct track_info *ti;
+
+	/* this file in the playlist that lib_sync_track() gets, NULL if not there (yet) */
+	struct track_info *synced;
 };
 
 #define FH_SIZE (1024)
 static struct fh_entry *ti_hash[FH_SIZE] = { NULL, };
+
+static struct fh_entry *hash_find(const char *filename)
+{
+	struct fh_entry *e = ti_hash[hash_str(filename) % FH_SIZE];
+
+	while (e && strcmp(e->ti->filename, filename) != 0)
+		e = e->next;
+	return e;
+}
 
 static int hash_insert(struct track_info *ti)
 {
@@ -140,6 +154,7 @@ static int hash_insert(struct track_info *ti)
 	e = xnew(struct fh_entry, 1);
 	track_info_ref(ti);
 	e->ti = ti;
+	e->synced = NULL;
 	e->next = *entryp;
 	*entryp = e;
 	return 1;
@@ -159,6 +174,8 @@ static void hash_remove(struct track_info *ti)
 		if (strcmp(e->ti->filename, filename) == 0) {
 			*entryp = e->next;
 			track_info_unref(e->ti);
+			if (e->synced)
+				track_info_unref(e->synced);
 			free(e);
 			break;
 		}
@@ -237,6 +254,103 @@ void lib_add_track(struct track_info *ti, void *opaque)
 
 	if (!is_filtered(ti))
 		views_add_track(ti);
+}
+
+/* the track in the views becomes @ti; the cursor and what plays stay on it */
+static void views_replace_track(struct tree_track *old, struct track_info *ti)
+{
+	struct tree_track *new = views_add_track(ti);
+	struct iter sel;
+
+	tree_move_sel(old, new);
+	if (window_get_sel(lib_editable.shared->win, &sel) && iter_to_sorted_track(&sel) == old) {
+		sorted_track_to_iter(new, &sel);
+		window_set_sel(lib_editable.shared->win, &sel);
+	}
+	if (lib_cur_track == old)
+		lib_cur_track = new;
+	editable_remove_track(&lib_editable, (struct simple_track *)old);
+}
+
+/* tracks of the playlist that are not in the library yet */
+static PTR_ARRAY(sync_new);
+
+static void lib_sync_finish(void)
+{
+	struct list_head *item, *tmp;
+	struct track_info **tis = sync_new.ptrs;
+	int i;
+
+	remove_from_hash = 0;
+	list_for_each_safe(item, tmp, &lib_editable.head) {
+		struct tree_track *track = (struct tree_track *)to_simple_track(item);
+		struct track_info *ti = tree_track_info(track);
+		struct track_info *synced = hash_find(ti->filename)->synced;
+
+		if (synced == ti)
+			continue;
+		if (synced && !is_filtered(synced))
+			views_replace_track(track, synced);
+		else
+			editable_remove_track(&lib_editable, (struct simple_track *)track);
+	}
+	remove_from_hash = 1;
+
+	for (i = 0; i < FH_SIZE; i++) {
+		struct fh_entry **entryp = &ti_hash[i];
+
+		while (*entryp) {
+			struct fh_entry *e = *entryp;
+			struct track_info *old = e->ti;
+
+			if (!e->synced) {
+				*entryp = e->next;
+				track_info_unref(old);
+				free(e);
+				continue;
+			}
+			/* only the new tags pass the filter */
+			if (e->synced != old && is_filtered(old) && !is_filtered(e->synced))
+				views_add_track(e->synced);
+			e->ti = e->synced;
+			e->synced = NULL;
+			track_info_unref(old);
+			entryp = &e->next;
+		}
+	}
+
+	for (i = 0; i < sync_new.count; i++) {
+		lib_add_track(tis[i], NULL);
+		track_info_unref(tis[i]);
+	}
+	free(tis);
+	sync_new = (struct ptr_array) { NULL, 0, 0 };
+}
+
+/*
+ * Gets the tracks of a playlist, then NULL: from then on the library has just
+ * these. The ones that were there are not touched, so that the cursor and the
+ * expanded artists stay.
+ */
+void lib_sync_track(struct track_info *ti, void *opaque)
+{
+	struct fh_entry *e;
+
+	if (!ti) {
+		lib_sync_finish();
+		return;
+	}
+	if (add_filter && !expr_eval(add_filter, ti))
+		return;
+
+	e = hash_find(ti->filename);
+	if (!e) {
+		track_info_ref(ti);
+		ptr_array_add(&sync_new, ti);
+	} else if (!e->synced) {
+		track_info_ref(ti);
+		e->synced = ti;
+	}
 }
 
 static struct tree_track *album_first_track(const struct album *album)
@@ -925,6 +1039,8 @@ void lib_clear_store(void)
 		while (e) {
 			next = e->next;
 			track_info_unref(e->ti);
+			if (e->synced)
+				track_info_unref(e->synced);
 			free(e);
 			e = next;
 		}
