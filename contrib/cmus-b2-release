@@ -49,7 +49,7 @@ import mutagen
 import requests
 
 from cmus_b2 import (OUT, REMOTE, analyze, aucdtect, aucdtect_exe, aucdtect_verdict, key_of, load_env, lossy_cut, option,
-                     pick, query, size, trash)
+                     pick, query, refresh, size, trash)
 
 AUDIO_EXT = {".flac", ".mp3", ".m4a", ".ogg", ".opus", ".wav", ".ape", ".wv", ".aac"}
 IMAGE_EXT = {".jpg", ".jpeg", ".png"}
@@ -825,7 +825,7 @@ def delete_files(r, gone):
             if os.path.exists(os.path.join(root, f)):
                 trash(os.path.join(root, f))
     for d in {os.path.dirname(f) for f in gone}:
-        subprocess.run(["rclone", "rc", "vfs/refresh", f"dir={d}"], capture_output=True)
+        refresh(f"dir={d}")
     r.files = [f for f in r.files if f not in gone]
     r.size = sum(os.path.getsize(os.path.join(r.mount, f)) for f in r.files)
     print(f"Deleted {len(gone)} files.")
@@ -836,7 +836,7 @@ def add_files(r, added):
     for a in added:
         subprocess.run(["rclone", "copyto", a["source"], f"{REMOTE}/music/{a['path'].strip('/')}"], check=True)
     for d in {os.path.dirname(a["path"].strip("/")) for a in added}:
-        subprocess.run(["rclone", "rc", "vfs/refresh", f"dir={d}"], capture_output=True)
+        refresh(f"dir={d}")
     r.files = sorted(set(r.files) | {a["path"].strip("/") for a in added})
     r.size = sum(os.path.getsize(os.path.join(r.mount, f)) for f in r.files)
     print(f"Added {len(added)} files.")

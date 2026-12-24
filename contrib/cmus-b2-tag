@@ -31,7 +31,7 @@ import tempfile
 
 import mutagen
 
-from cmus_b2 import OUT, REMOTE, key_of, option, pick, picard, query, trash
+from cmus_b2 import OUT, REMOTE, key_of, option, pick, picard, query, refresh, trash
 
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument("files", nargs="*", help="files of the selected tracks, as cmus passes them")
@@ -284,7 +284,7 @@ if aliases:
     print(f"The ratings follow the retagged albums ({len(aliases)} diary lines aliased).")
 # the mount keeps its directory listings a year (see rclone-b2music.service)
 for d in dirs:
-    subprocess.run(["rclone", "rc", "vfs/refresh", f"dir={d}"], capture_output=True)
+    refresh(f"dir={d}")
 here = os.path.dirname(os.path.realpath(__file__))
 if subprocess.run([os.path.join(here, "cmus-b2")]).returncode:
     print("cmus-b2 failed: the cmus library is not refreshed, run contrib/cmus-b2 later")

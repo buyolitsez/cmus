@@ -2,6 +2,16 @@ name: Build
 on: [push, pull_request]
 
 jobs:
+  contrib:
+    name: Bucket scripts
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Dependencies
+        run: brew install rclone
+      - name: Test
+        run: python3 tests/rclone_refresh.py
   build:
     name: Build
     strategy:
