@@ -61,7 +61,7 @@ import anthropic
 import libtorrent as lt
 
 from cmus_b2 import BANDS, JOBS, REMOTE, analyze, aucdtect, aucdtect_exe, aucdtect_verdict, clean_partial, cmus, jobs, \
-    load_env, lossy_cut, option, pick, picard, size
+    load_env, lossy_cut, option, pick, picard, refresh, size
 
 AUDIO_EXT = {".flac", ".mp3", ".m4a", ".ogg", ".opus", ".wav", ".ape", ".wv", ".aac"}
 COVER_EXT = {".jpg", ".jpeg", ".png"}
@@ -1068,8 +1068,8 @@ def upload(plan, tag=None):
     subprocess.run([os.path.join(tools, "publish-catalog.sh")], check=True, env={**os.environ, "LITE": "0"})
     # the mount keeps its directory listings a year (see rclone-b2music.service)
     for top in {t.split("/")[0] for t in plan.values()}:
-        subprocess.run(["rclone", "rc", "vfs/refresh", f"dir={top}", "recursive=true"], capture_output=True)
-    subprocess.run(["rclone", "rc", "vfs/refresh"], capture_output=True)
+        refresh(f"dir={top}", "recursive=true")
+    refresh()
     here = os.path.dirname(os.path.realpath(__file__))
     if subprocess.run([os.path.join(here, "cmus-b2")]).returncode:  # the rest does not need it
         print("cmus-b2 failed: the cmus library is not refreshed, run contrib/cmus-b2 later")

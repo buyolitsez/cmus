@@ -19,6 +19,7 @@ import urllib.request
 
 REMOTE = "b2music:buyolitsez-music"
 OUT = os.path.expanduser("~/.cache/cmus-b2")
+RCLONE_SOCKET = os.path.join(OUT, "rclone.sock")  # of the ~/b2music mount, see rclone-b2music.service
 JOBS = os.path.join(OUT, "jobs")  # a folder per background download of cmus-b2-add: job.json, pid, status, log, partial
 
 
@@ -154,6 +155,13 @@ def edit(name, change, remote=REMOTE):
         if before == read:
             return there
         data, read = b2_read(name, before, 60)[0] if before else None, written
+
+
+def refresh(*args):
+    """Lists directories of the bucket mount again, which keeps its listings a year (see rclone-b2music.service)."""
+    subprocess.run(["rclone", "rc", "--unix-socket", RCLONE_SOCKET, "vfs/refresh", *args], capture_output=True)
+
+
 
 
 def query():
