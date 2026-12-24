@@ -470,10 +470,11 @@ void filters_set_anonymous(const char *val)
 	lib_set_filter(e, val);
 
 	filters_win->changed = 1;
+	update_full();
 }
 
 void filters_set_live(const char *val)
 {
 	lib_set_live_filter(val);
-	update_filterline();
+	update_full();
 }

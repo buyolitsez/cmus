@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The bucket's folders as a tree, open at the playing album.
 In cmus: ":bind common 0 shell footclient -N <repo>/contrib/cmus-b2-folders".
-Arrows open and close folders, p plays a folder (or a file and the rest of its
-folder) in cmus, s stops, X deletes the marked files or the folder under the cursor as
+Arrows open and close folders, / finds a name, p plays a folder (or a file and the rest of its
+folder) in cmus, as Enter does on a file, s stops, X deletes the marked files or the folder under the cursor as
 X in cmus does (contrib/cmus-b2-delete, which asks first), and the tree drops
 what was deleted. The tree comes from the catalog cmus-b2 keeps, not from the
 bucket's listing, so it opens at once.
@@ -70,8 +70,8 @@ def main():
     key = key_of(playing[len("cue://"):].rsplit("/", 1)[0] if playing.startswith("cue://") else playing,
                  [bucket, option("download_dir")])
     at = (key[0] if isinstance(key, tuple) else os.path.dirname(key)) if key else None
-    curses.wrapper(pick, "Bucket", [(i, p, files[p][0]) for i, p in enumerate(paths)],
-                   play=play, at=at, enter="close", keys={"X": ("delete", delete)})
+    curses.wrapper(pick, "Bucket folders", [(i, p, files[p][0]) for i, p in enumerate(paths)],
+                   play=play, at=at, enter=None, keys={"X": ("delete", delete)})
 
 
 if __name__ == "__main__":
