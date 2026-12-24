@@ -162,8 +162,6 @@ def refresh(*args):
     subprocess.run(["rclone", "rc", "--unix-socket", RCLONE_SOCKET, "vfs/refresh", *args], capture_output=True)
 
 
-
-
 def query():
     """cmus-remote -Q as a dict: status, file, position, and the options as "set <name>"."""
     q = {}
