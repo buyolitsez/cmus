@@ -585,7 +585,7 @@ static void fill_track_fopts_track_info(struct track_info *info)
 	fopt_set_str(&track_fopts[TF_PART], keyvals_get_val(info->comments, "discnumber"));
 	fopt_set_str(&track_fopts[TF_SUBTITLE], keyvals_get_val(info->comments, "subtitle"));
 	fopt_set_str(&track_fopts[TF_MEDIA], info->media);
-	loved = lastfm_loved_match(info->artist, info->title);
+	loved = lastfm_loved_match(info->filename);
 	fopt_set_int(&track_fopts[TF_LASTFM_LOVED], loved, !loved);
 	downloaded = download_exists(info->filename);
 	fopt_set_int(&track_fopts[TF_DOWNLOADED], downloaded, !downloaded);

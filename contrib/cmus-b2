@@ -7,7 +7,7 @@ tags, so cmus adds the tracks without reading the files over the network.
 
 Writes to ~/.cache/cmus-b2:
   library.m3u  tagged playlist for ":add" (filename, duration, mtime, tags)
-  likes        liked tracks for the lastfm_loved_file option
+  likes        filenames of the liked tracks for the lastfm_loved_file option
   ratings      album ratings from state/ratings.json for the album_ratings_file option
   lyrics/      lyrics from the bucket for contrib/cmus-b2-lyrics
 If cmus is running, replaces the library and reloads the likes and ratings.
@@ -153,15 +153,14 @@ def cue_of(d):
     return cues[d]
 
 
-lines, loved = [], {}
+lines, loved = [], []
 for al in catalog["albums"]:
     for t in al["tracks"]:
         path = t["path"]
         artist = t.get("artist") or al["artist"]
         tid = path if "start" not in t else f"{path}#{float(t['start'])}"
-        if (t.get("liked") or tid in added) and tid not in removed and clean(artist) and clean(t["title"]):
-            loved[(artist.casefold(), t["title"].casefold())] = (artist, t["title"])
-        if a.likes:
+        liked = (t.get("liked") or tid in added) and tid not in removed
+        if a.likes and not liked:
             continue
         filename = os.path.join(mount, path)
         if "start" in t:
@@ -169,6 +168,10 @@ for al in catalog["albums"]:
             if not cue or "track" not in t:
                 continue
             filename = f"cue://{cue}/{t['track']}"
+        if liked:
+            loved.append(filename)
+        if a.likes:
+            continue
         tags = {"artist": artist, "albumartist": al["artist"], "album": al["title"], "title": t["title"],
                 "tracknumber": t.get("track"), "discnumber": t.get("disc"), "date": al.get("year"),
                 "genre": al.get("genre")}
@@ -193,7 +196,7 @@ def write(path, data):
 
 
 likes_file = os.path.join(out, "likes")
-likes_changed = write(likes_file, b"".join(f"{clean(artist)}\0{clean(title)}\0".encode() for artist, title in loved.values()))
+likes_changed = write(likes_file, "".join(f"{filename}\0" for filename in loved).encode())
 # album artist, album and rating (7.5 shows as 8), named as in the library tags below
 ratings_file = os.path.join(out, "ratings")
 ratings_changed = write(ratings_file, b"".join(

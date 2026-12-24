@@ -17,7 +17,6 @@
 
 #include "lastfm_loved.h"
 #include "file.h"
-#include "uchar.h"
 #include "utils.h"
 #include "xmalloc.h"
 
@@ -29,8 +28,7 @@
 
 struct lastfm_loved_entry {
 	struct lastfm_loved_entry *next;
-	char *artist;
-	char *title;
+	char *filename;
 };
 
 struct lastfm_loved_set {
@@ -38,18 +36,6 @@ struct lastfm_loved_set {
 };
 
 static struct lastfm_loved_set *lastfm_loved_set;
-
-static unsigned int lastfm_loved_hash(const char *artist, const char *title)
-{
-	char *artist_folded = u_casefold(artist);
-	char *title_folded = u_casefold(title);
-	unsigned int hash = hash_str(artist_folded);
-
-	hash = hash * 33 ^ hash_str(title_folded);
-	free(artist_folded);
-	free(title_folded);
-	return hash;
-}
 
 static void lastfm_loved_set_free(struct lastfm_loved_set *set)
 {
@@ -63,8 +49,7 @@ static void lastfm_loved_set_free(struct lastfm_loved_set *set)
 		while (entry) {
 			struct lastfm_loved_entry *next = entry->next;
 
-			free(entry->artist);
-			free(entry->title);
+			free(entry->filename);
 			free(entry);
 			entry = next;
 		}
@@ -72,21 +57,27 @@ static void lastfm_loved_set_free(struct lastfm_loved_set *set)
 	free(set);
 }
 
-static void lastfm_loved_set_add(struct lastfm_loved_set *set,
-		const char *artist, const char *title)
+static int lastfm_loved_set_has(const struct lastfm_loved_set *set, const char *filename)
 {
-	unsigned int bucket = lastfm_loved_hash(artist, title) % LASTFM_LOVED_BUCKETS;
+	struct lastfm_loved_entry *entry = set->buckets[hash_str(filename) % LASTFM_LOVED_BUCKETS];
+
+	for (; entry; entry = entry->next) {
+		if (strcmp(entry->filename, filename) == 0)
+			return 1;
+	}
+	return 0;
+}
+
+static void lastfm_loved_set_add(struct lastfm_loved_set *set, const char *filename)
+{
+	unsigned int bucket = hash_str(filename) % LASTFM_LOVED_BUCKETS;
 	struct lastfm_loved_entry *entry;
 
-	for (entry = set->buckets[bucket]; entry; entry = entry->next) {
-		if (u_strcase_equal(entry->artist, artist) &&
-				u_strcase_equal(entry->title, title))
-			return;
-	}
+	if (lastfm_loved_set_has(set, filename))
+		return;
 
 	entry = xnew(struct lastfm_loved_entry, 1);
-	entry->artist = xstrdup(artist);
-	entry->title = xstrdup(title);
+	entry->filename = xstrdup(filename);
 	entry->next = set->buckets[bucket];
 	set->buckets[bucket] = entry;
 }
@@ -97,28 +88,17 @@ static int lastfm_loved_set_parse(struct lastfm_loved_set *set,
 	ssize_t pos = 0;
 
 	while (pos < size) {
-		char *artist = buffer + pos;
-		char *title;
-		char *end = memchr(artist, '\0', size - pos);
+		char *filename = buffer + pos;
+		char *end = memchr(filename, '\0', size - pos);
 
-		if (!end)
-			goto invalid;
+		if (!end || end == filename) {
+			errno = EINVAL;
+			return -1;
+		}
 		pos = end - buffer + 1;
-		if (pos == size)
-			goto invalid;
-
-		title = buffer + pos;
-		end = memchr(title, '\0', size - pos);
-		if (!end || artist[0] == '\0' || title[0] == '\0')
-			goto invalid;
-		pos = end - buffer + 1;
-
-		lastfm_loved_set_add(set, artist, title);
+		lastfm_loved_set_add(set, filename);
 	}
 	return 0;
-invalid:
-	errno = EINVAL;
-	return -1;
 }
 
 int lastfm_loved_load(const char *filename)
@@ -152,21 +132,9 @@ error:
 	return -1;
 }
 
-int lastfm_loved_match(const char *artist, const char *title)
+int lastfm_loved_match(const char *filename)
 {
-	unsigned int bucket;
-	struct lastfm_loved_entry *entry;
-
-	if (!lastfm_loved_set || !artist || !title)
-		return 0;
-
-	bucket = lastfm_loved_hash(artist, title) % LASTFM_LOVED_BUCKETS;
-	for (entry = lastfm_loved_set->buckets[bucket]; entry; entry = entry->next) {
-		if (u_strcase_equal(entry->artist, artist) &&
-				u_strcase_equal(entry->title, title))
-			return 1;
-	}
-	return 0;
+	return lastfm_loved_set && filename && lastfm_loved_set_has(lastfm_loved_set, filename);
 }
 
 void lastfm_loved_clear(void)

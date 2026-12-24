@@ -19,7 +19,7 @@
 #define CMUS_LASTFM_LOVED_H
 
 int lastfm_loved_load(const char *filename);
-int lastfm_loved_match(const char *artist, const char *title);
+int lastfm_loved_match(const char *filename);
 void lastfm_loved_clear(void);
 
 #endif

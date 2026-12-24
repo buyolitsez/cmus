@@ -43,23 +43,23 @@ static void write_cache(const char *filename, const char *data, size_t size)
 int main(void)
 {
 	char filename[] = "/tmp/cmus-lastfm-loved.XXXXXX";
-	static const char loved[] = "Björk\0Jóga\0Autechre\0Rae\0";
+	static const char loved[] = "/m/Black Metal/08 - X.flac\0cue:///m/a.cue/1\0";
 	int fd = mkstemp(filename);
 
 	assert(fd != -1);
 	assert(close(fd) == 0);
 	write_cache(filename, loved, sizeof(loved) - 1);
 	assert(lastfm_loved_load(filename) == 0);
-	assert(lastfm_loved_match("Björk", "Jóga"));
-	assert(lastfm_loved_match("AUTECHRE", "rae"));
-	assert(!lastfm_loved_match("Autechre", "Bike"));
+	assert(lastfm_loved_match("/m/Black Metal/08 - X.flac"));
+	assert(lastfm_loved_match("cue:///m/a.cue/1"));
+	assert(!lastfm_loved_match("/m/Wahalla/01 - X.flac"));
 
-	write_cache(filename, "broken\0", sizeof("broken\0") - 1);
+	write_cache(filename, "broken", sizeof("broken") - 1);
 	assert(lastfm_loved_load(filename) == -1);
-	assert(lastfm_loved_match("AUTECHRE", "rae"));
+	assert(lastfm_loved_match("cue:///m/a.cue/1"));
 
 	assert(lastfm_loved_load(NULL) == 0);
-	assert(!lastfm_loved_match("Autechre", "Rae"));
+	assert(!lastfm_loved_match("cue:///m/a.cue/1"));
 	lastfm_loved_clear();
 	assert(unlink(filename) == 0);
 	return 0;

@@ -1134,11 +1134,11 @@ format_playlist_va [`Format String`]
 	Note: If empty, *format_playlist* is used instead.
 
 lastfm_loved_file () [file]
-	Path to a NUL-delimited cache of Last.fm loved tracks. Each record is an
-	artist followed by a title. The *lastfm_loved* format key is true only for
-	a case-insensitive artist/title match. Setting this option reloads the cache;
+	Path to a NUL-delimited list of the filenames of liked tracks, as they are
+	in the library. The *lastfm_loved* format key is true only for these files,
+	not for the same song on another album. Setting this option reloads the list;
 	if the new file is invalid or unreadable, cmus keeps the previously loaded
-	cache.
+	list.
 
 album_ratings_file () [file]
 	Path to a NUL-delimited file of album ratings. Each record is an album
