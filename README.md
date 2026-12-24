@@ -148,22 +148,16 @@ likes and playlists after `y`. Install it from b2-player as its README says (JDK
 
 Filters: `H` switches between only liked tracks and all of them (`:filter lastfm_loved`; the same filter twice clears it; `:filter downloaded`, `:filter`). `aaa_mode` (`m`) holds with a filter too: with `artist` or `album` only the liked tracks of that artist or album play, with `all` those of the whole library.
 
-Adding albums from a torrent, YouTube Music or Soulseek: `:bind common T shell footclient -N <repo>/contrib/cmus-b2-add` (or `a`
-in the torrents view) opens a window where Enter takes the newest `.torrent` with music in `~/Downloads`, or you type a
-YouTube Music search (an artist's exact name gives their discography) or paste a link to an album, playlist or artist.
-Tab switches the search to Soulseek, through `slskd` (`contrib/slskd.service`, local only): it shows the folders found,
-FLAC first, then the peers with a free upload slot, up to 100 of each format (`f` shows one format at a time); the first search asks for the Soulseek account (a free name makes a
-new one) and keeps it in `~/.config/cmus-b2/slskd.env`. slskd shares the audio files and covers of the bucket through
-its own mount without a cache (`contrib/rclone-b2music-slsk.service`; 3 uploads, 2 MB/s, re-scanned monthly); the
-torrents view shows what it sent, and it counts to the monthly limit of seeding.
-The torrent's files, or the albums or folders found with their tracks, are shown as a tree (Space marks folders or files; for YouTube Music `p` plays the album, or the track and the rest of its album, with `mpv` before downloading, pausing cmus, and `s` stops). Claude suggests where each album goes in `~/Music` and changes the plan by what you write ("this is art pop", a path) until you accept it, then the marked files
-are downloaded, uploaded with `sync-music.sh`, the catalog is republished and the cmus library refreshed.
-Albums from YouTube Music and Soulseek download and get added in the background, listed at the top of the first
-screen, so you can search for more meanwhile; they are added one at a time, and Picard and the local copy are asked
-about before the download starts.
+Adding albums from YouTube Music: `:bind common T shell footclient -N <repo>/contrib/cmus-b2-add` opens a window where you
+type a YouTube Music search (an artist's exact name gives their discography) or paste a link to an album, playlist or
+artist. The albums found with their tracks are shown as a tree (Space marks folders or files; `p` plays the album, or the
+track and the rest of its album, with `mpv` before downloading, pausing cmus, and `s` stops). Claude suggests where each
+album goes in `~/Music` and changes the plan by what you write ("this is art pop", a path) until you accept it, then the
+marked files are downloaded, uploaded with `sync-music.sh`, the catalog is republished and the cmus library refreshed.
+Albums download and get added in the background, so you can search for more meanwhile; they are added one at a time, and
+Picard and the local copy are asked about before the download starts.
 `set added_local_copy=ask` (default), `delete` or `keep` decides what happens to the local copy. Needs
-`python-libtorrent`, `python-anthropic` and `ANTHROPIC_API_KEY=...` in `~/.config/cmus-b2/env`; YouTube Music also
-`python-ytmusicapi`, `python-mutagen`, `yt-dlp` and `mpv` to listen first. Its tracks are the best stream YouTube gives without Premium (Opus
+`ANTHROPIC_API_KEY=...` in `~/.config/cmus-b2/env` and the packages listed at the top of the script. The tracks are the best stream YouTube gives without Premium (Opus
 about 130 kbit/s), kept as is, tagged from the album, with `cover.jpg`; no lossless.
 
 Bucket folders: `:bind common 0 shell footclient -N <repo>/contrib/cmus-b2-folders` opens a window with the bucket's
@@ -179,30 +173,7 @@ tagged from the catalog and the .cue (asks y/N): they replace the image and its 
 playlists and history of its tracks move to them through `cmus-b2-rename`. The files are tagged at their path in `~/Music`, copied there from
 the bucket first if needed; once Picard is closed the changed files are uploaded, the catalog republished and the cmus
 library refreshed, and the copies made only for tagging removed. Keep renaming and moving files off in Picard's options.
-`cmus-b2-add` also offers Picard before it uploads the new albums (a torrent's tagged files are
-then not seeded).
-
-Releases on rutracker: `:bind common S shell footclient -N <repo>/contrib/cmus-b2-release` opens a window with the
-bucket's folders as a tree, open at the playing album: Space marks albums or whole folders, Enter goes on (several
-albums: one release each, or one together; `t` first opens the marked albums in Picard, as `K` does). It checks every track
-(bitrate, sample rate, decode errors, `flac -t`, and whether the highs are cut like in a re-encode), draws two
-spectrograms, and Claude looks the album up on the web and fills in the topic: header, genre, country, year, source,
-forum, "about" and line-up, around the tracklist, durations and quality check made from the files. You change the
-draft in words until Enter. Then the cover (500 px) and the spectrograms are uploaded (imageban.ru with
-`IMAGEBAN_KEY=...` in `~/.config/cmus-b2/env`, else imgbox.com), the `.torrent` (rutracker's announce, built from the
-bucket mount) and the texts are written to `~/Downloads/rutracker/<release>/`, Firefox shows rutracker's search for the
-album, and Enter puts the title, then the description, then the path of the `.torrent` in the clipboard. You create the
-topic yourself. rutracker keeps the info hash, so when you download the topic's `.torrent` to `~/Downloads`, the window
-finds it and hands it to `cmus-b2-seed`, which seeds it from the bucket. Needs `python-requests`, `python-mutagen`,
-`python-libtorrent`, `python-anthropic`, `ffmpeg`, `flac`, `wl-clipboard` and `ANTHROPIC_API_KEY`.
-
-Seeding: `contrib/cmus-b2-seed.service` (edit the path, then `systemctl --user enable --now cmus-b2-seed`) seeds the
-added torrents from the bucket mount, with the files at their library paths and nothing downloaded; files whose tags
-were changed later are just not seeded. View 9 lists the torrents (`:set torrents_program=<repo>/contrib/cmus-b2-seed`
-and, with an existing autosave, `:bind common 9 view torrents`, `:bind torrents a torrent new`,
-`:bind torrents space torrent toggle`, `:bind torrents D torrent remove`): seeding on or off, speed, peers, what was sent
-this month and in total. What is sent is read from the bucket, so a month is capped by `SEED_LIMIT_GB` in
-`~/.config/cmus-b2/env` (default 100): a warning in cmus at 80%, seeding pauses at 100% until the next month.
+`cmus-b2-add` also offers Picard before it uploads the new albums.
 
 In `~/.config/cmus/rc`: `set lastfm_loved_file=~/.cache/cmus-b2/likes` (likes from the catalog and `state/likes.json`)
 and `set album_ratings_file=~/.cache/cmus-b2/ratings` (album ratings from `state/ratings.json`).
