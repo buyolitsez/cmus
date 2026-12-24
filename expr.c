@@ -1037,7 +1037,7 @@ int expr_eval(struct expr *expr, struct track_info *ti)
 	if (strcmp(key, "stream") == 0)
 		return 0;
 	if (strcmp(key, "lastfm_loved") == 0)
-		return lastfm_loved_match(ti->artist, ti->title);
+		return lastfm_loved_match(ti->filename);
 	if (strcmp(key, "downloaded") == 0)
 		return download_exists(ti->filename);
 	return track_info_has_tag(ti);
