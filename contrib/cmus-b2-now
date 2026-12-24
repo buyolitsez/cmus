@@ -215,6 +215,17 @@ def upcoming(tid, q, files, tracks):
     return queue + [i for i in album_rest(tracks, tid) if i not in queued]
 
 
+def preload(tids, q, tracks):
+    """Loads the start of the next track into the cache of the bucket mount: cmus opens a file only as the one before
+    ends, and the first read from the bucket takes 1 to 4 s, a pause between the tracks."""
+    key = next((k for i, k, _, _ in tracks if i == tids[0]), None) if tids else None
+    # a track of a CUE sheet is mostly in the file that plays already
+    if not isinstance(key, str) or os.path.exists(os.path.join(q.get("set download_dir", ""), key)):
+        return
+    subprocess.Popen(["head", "-c", "4000000", os.path.join(q.get("set bucket_dir", ""), key)], start_new_session=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def save_session(h):
     """The session of a file taken over here, or of one started here."""
     with open(SESSION, "w") as f:
@@ -418,6 +429,9 @@ def hook(args):
                 position = float(q.get("position", 0)) + (time.time() - asked if status == "playing" else 0)
                 write(played(tid, tracks), [tid] + upcoming(tid, q, files, tracks), position, status == "playing", to, frm)
             archive(old)
+        # with shuffle over tracks only cmus knows the next one, unless the play queue has it
+        if tid and status == "playing" and (files or q.get("set shuffle") != "tracks"):
+            preload(upcoming(tid, q, files, tracks), q, tracks)
         # after the write above, which another device may wait for
         upload_history()
     # while cmus does not play, the status line shows what the phone plays; while it plays, the phone may take over
