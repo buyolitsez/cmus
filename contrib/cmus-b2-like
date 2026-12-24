@@ -12,10 +12,9 @@ import json
 import os
 import subprocess
 import sys
+import time
 
-from cmus_b2 import REMOTE as BUCKET, catalog_tracks, cmus, key_of, option
-
-REMOTE = BUCKET + "/state/likes.json"
+from cmus_b2 import catalog_tracks, cmus, edit, key_of, option
 
 
 def main():
@@ -34,20 +33,26 @@ def main():
         cmus("-C", "echo No bucket tracks selected")
         return 1
 
-    likes = json.loads(subprocess.run(["rclone", "cat", REMOTE], capture_output=True, check=True).stdout or "{}")
-    added, removed = set(likes.get("added", [])), set(likes.get("removed", []))
-    like = only_like or not all((flag or tid in added) and tid not in removed for tid, flag, _ in selected)
-    for tid, flag, _ in selected:
-        if like:
-            removed.discard(tid)
-            if not flag:
-                added.add(tid)
-        else:
-            added.discard(tid)
-            if flag:
-                removed.add(tid)
-    data = json.dumps({"version": 1, "added": sorted(added), "removed": sorted(removed)}, indent=1, ensure_ascii=False)
-    subprocess.run(["rclone", "rcat", REMOTE], input=data.encode(), check=True)
+    like = only_like
+
+    def change(data):
+        nonlocal like
+        likes = json.loads(data or b"{}")
+        added, removed, times = set(likes.get("added", [])), set(likes.get("removed", [])), likes.get("times", {})
+        like = like or not all((flag or tid in added) and tid not in removed for tid, flag, _ in selected)
+        for tid, flag, _ in selected:
+            if like:
+                removed.discard(tid)
+                if not flag and tid not in added:
+                    added.add(tid)
+                    times[tid] = int(time.time() * 1000)
+            else:
+                added.discard(tid)
+                times.pop(tid, None)
+                if flag:
+                    removed.add(tid)
+        return json.dumps({"version": 1, "added": sorted(added), "removed": sorted(removed), "times": times}, indent=1, ensure_ascii=False).encode()
+    edit("state/likes.json", change)
     subprocess.run([os.path.join(os.path.dirname(os.path.realpath(__file__)), "cmus-b2"), "--likes"], check=True)
     what = selected[0][2] if len(selected) == 1 else f"{len(selected)} tracks"
     cmus("-C", f"echo {'Liked' if like else 'Unliked'}: {what}")

@@ -1,7 +1,9 @@
 """Helpers shared by the cmus-b2-* scripts: cmus-remote, the bucket and the catalog as contrib/cmus-b2 adds it."""
+import base64
 import curses
 import glob
 import gzip
+import hashlib
 import json
 import os
 import re
@@ -11,6 +13,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 
 REMOTE = "b2music:buyolitsez-music"
 OUT = os.path.expanduser("~/.cache/cmus-b2")
@@ -20,6 +25,136 @@ JOBS = os.path.join(OUT, "jobs")  # a folder per background download of cmus-b2-
 
 def cmus(*cmd):
     return subprocess.run(["cmus-remote", *cmd], capture_output=True, text=True).stdout
+
+
+# B2 sign-in kept between runs: rclone signs in anew on each call, 2 of its 2.5 s per read
+AUTH = os.path.join(OUT, "b2-auth.json")
+
+
+def b2_auth(fresh=False):
+    """The API and download URLs, the token and the bucket id, from the key of the rclone remote;
+    None when rclone keeps no plain key."""
+    if not fresh:
+        try:
+            with open(AUTH) as f:
+                auth = json.load(f)
+            if "api" in auth:
+                return auth
+        except (FileNotFoundError, ValueError):
+            pass
+    r = subprocess.run(["rclone", "config", "dump"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    conf = json.loads(r.stdout).get(REMOTE.split(":")[0], {}) if r.returncode == 0 else {}
+    if conf.get("type") != "b2" or not conf.get("account") or not conf.get("key"):
+        return None
+    req = urllib.request.Request("https://api.backblazeb2.com/b2api/v2/b2_authorize_account", headers={
+        "Authorization": "Basic " + base64.b64encode(f"{conf['account']}:{conf['key']}".encode()).decode()})
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        a = json.load(resp)
+    auth = {"url": a["downloadUrl"], "api": a["apiUrl"], "token": a["authorizationToken"]}
+    name = REMOTE.split(":", 1)[1]
+    auth["bucket"] = a.get("allowed", {}).get("bucketId") or next(
+        b["bucketId"] for b in b2_api(auth, "b2_list_buckets", {"accountId": a["accountId"], "bucketName": name})["buckets"])
+    save_auth(auth)
+    return auth
+
+
+def save_auth(auth):
+    with open(os.open(AUTH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        json.dump(auth, f)
+
+
+def b2_api(auth, call, body, timeout=3):
+    req = urllib.request.Request(f"{auth['api']}/b2api/v2/{call}", json.dumps(body).encode(), {"Authorization": auth["token"]})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.load(resp)
+
+
+def b2_read(name, file_id=None, timeout=3):
+    """(data, file id) of a file of the bucket, or of its version file_id; (None, None) when there is no such file, None
+    without a kept sign-in. A short timeout suits a read done again soon."""
+    for fresh in (False, True):
+        auth = b2_auth(fresh)
+        if not auth:
+            return None
+        path = f"b2api/v2/b2_download_file_by_id?fileId={file_id}" if file_id else f"file/{REMOTE.split(':', 1)[1]}/{urllib.parse.quote(name)}"
+        req = urllib.request.Request(f"{auth['url']}/{path}", headers={"Authorization": auth["token"], "Cache-Control": "no-cache"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read(), resp.headers["x-bz-file-id"]
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None, None
+            if e.code != 401 or fresh:
+                raise
+
+
+def b2_write(name, data, timeout=3):
+    """Writes a file with the kept sign-in and upload URL and returns its file id, None without a sign-in.
+    A refused upload URL (expired, or the pod busy) is asked for anew."""
+    for attempt in range(3):
+        auth = b2_auth(attempt == 2)
+        if not auth:
+            return None
+        try:
+            if "upload" not in auth:
+                up = b2_api(auth, "b2_get_upload_url", {"bucketId": auth["bucket"]}, timeout)
+                auth["upload"] = [up["uploadUrl"], up["authorizationToken"]]
+                save_auth(auth)
+            url, token = auth["upload"]
+            req = urllib.request.Request(url, data, {
+                "Authorization": token, "X-Bz-File-Name": urllib.parse.quote(name),
+                "Content-Type": "b2/x-auto", "X-Bz-Content-Sha1": hashlib.sha1(data).hexdigest()})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.load(resp)["fileId"]
+        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as e:
+            if isinstance(e, urllib.error.HTTPError) and e.code not in (401, 408, 500, 503):
+                raise
+            auth.pop("upload", None)
+            save_auth(auth)
+            if attempt == 2:
+                raise
+
+
+def b2_delete_version(name, file_id):
+    b2_api(b2_auth(), "b2_delete_file_version", {"fileName": name, "fileId": file_id})
+
+
+def replaced(name, file_id):
+    """The version of a file that the version file_id replaced: its file id, None when there was no file."""
+    versions = b2_api(b2_auth(), "b2_list_file_versions", {
+        "bucketId": b2_auth()["bucket"], "startFileName": name, "prefix": name, "maxFileCount": 100}, 60)["files"]
+    ids = [v["fileId"] if v["action"] == "upload" else None for v in versions if v["fileName"] == name]
+    return next(iter(ids[ids.index(file_id) + 1:]), None)
+
+
+def edit(name, change, remote=REMOTE):
+    """Rewrites a file of the bucket's state/ as change(data) gives it and returns what is there then; data is None when there
+    is no file, and so is the result to leave the file alone. The phone and the other computer write these files too, and B2
+    has no write on a condition. So the write is followed by a look at the version it replaced: if that is not the one read,
+    another device wrote in between, and the change is made again on what it wrote. remote: another bucket, for a test."""
+    got = b2_read(name, timeout=60) if remote == REMOTE else None
+    if not got:
+        # a missing file gives empty output; a failed read must not pass for one, or all that was there is lost
+        data = subprocess.run(["rclone", "cat", f"{remote}/{name}"], capture_output=True, check=True).stdout or None
+        new = change(data)
+        if new is None or new == data:
+            return data
+        subprocess.run(["rclone", "rcat", f"{remote}/{name}"], input=new, check=True)
+        return new
+    data, read = got
+    there = data
+    while True:
+        # nothing to change: on a second round what the other device wrote goes back over the write here
+        new = change(data)
+        if new is None:
+            new = data
+        if new is None or new == there:
+            return there
+        there, written = new, b2_write(name, new, 60)
+        before = replaced(name, written)
+        if before == read:
+            return there
+        data, read = b2_read(name, before, 60)[0] if before else None, written
 
 
 def refresh(*args):
