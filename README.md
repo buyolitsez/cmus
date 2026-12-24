@@ -118,8 +118,8 @@ existing autosave, `:bind common 8 view lyrics`. Bucket tracks use the lyrics `c
 files a `.lrc` next to them or the lyrics tag (needs `python-mutagen`). Without synced lyrics there, the track is
 looked up on lrclib.net in the background, as in the app; answers are cached in `~/.cache/cmus-b2/lyrics-online`.
 
-Light theme like the app: `:colorscheme b2` (colors and row formats with ♥ for likes, ↓ for downloaded tracks and ★ for
-album ratings).
+Light theme like the app: `:colorscheme b2` (colors, row formats with ♥ for likes, ↓ for downloaded tracks and ★ for
+album ratings, and a status line that says in words what plays next: `queue 6, then library · shuffle albums · ♥ liked`).
 
 Downloading: with `set bucket_dir=~/b2music` and `set download_dir=~/Music`, a bucket track that has a copy at the same
 path under `download_dir` plays from the copy. `:bind common d run <repo>/contrib/cmus-b2-download` copies the selected
@@ -161,7 +161,7 @@ Picard and the local copy are asked about before the download starts.
 about 130 kbit/s), kept as is, tagged from the album, with `cover.jpg`; no lossless.
 
 Bucket folders: `:bind common 0 shell footclient -N <repo>/contrib/cmus-b2-folders` opens a window with the bucket's
-folders and files as a tree, built from the catalog and open at the playing album: arrows open and close folders, `p`
+folders and files as a tree, built from the catalog and open at the playing album: arrows open and close folders, `/` finds a name, `p` (or Enter on a file)
 plays a folder (or a file and the rest of its folder) in cmus, `s` stops, Space marks, and `X` deletes the marked files
 or the folder under the cursor as `X` in cmus does, then drops them from the tree.
 

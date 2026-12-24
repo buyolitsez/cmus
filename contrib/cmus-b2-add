@@ -60,8 +60,8 @@ import urllib.request
 import anthropic
 import libtorrent as lt
 
-from cmus_b2 import BANDS, JOBS, REMOTE, analyze, aucdtect, aucdtect_exe, aucdtect_verdict, clean_partial, cmus, in_library, jobs, \
-    load_env, lossy_cut, option, pick, picard, refresh, size
+from cmus_b2 import BANDS, JOBS, REMOTE, analyze, aucdtect, aucdtect_exe, aucdtect_verdict, clean_partial, cmus, colors, \
+    in_library, jobs, load_env, lossy_cut, option, pick, picard, refresh, size, typed
 
 AUDIO_EXT = {".flac", ".mp3", ".m4a", ".ogg", ".opus", ".wav", ".ape", ".wv", ".aac"}
 COVER_EXT = {".jpg", ".jpeg", ".png"}
@@ -291,21 +291,21 @@ def newest_music_torrent():
 def source(scr, torrent, error, where):
     """First screen: Enter takes the torrent, or type a search or link; Tab switches the search between
     YouTube Music and Soulseek. Returns where to search and the text typed ("" for the torrent), or None to quit."""
-    curses.use_default_colors()
+    bar, _, _ = colors()
     text = ""
     while True:
         h, w = scr.getmaxyx()
         scr.erase()
-        scr.addnstr(0, 0, "Add music", w - 1, curses.A_BOLD)
-        top = 0
-        scr.addnstr(top + 2, 0, f"Enter: torrent {os.path.basename(torrent)}" if torrent else "No .torrent with music in ~/Downloads",
-                    w - 1, 0 if torrent else curses.A_DIM)
-        hint = 'an artist, "artist album" or a link' if where == "YouTube Music" else '"artist album"'
-        scr.addnstr(top + 4, 0, f"{where}: {hint}", w - 1)
+        scr.addnstr(0, 0, f" Add albums · {where}".ljust(w), w - 1, bar | curses.A_BOLD)
+        hint = 'An artist, "artist album" or a link' if where == "YouTube Music" else '"artist album"'
+        scr.addnstr(2, 1, f"{hint}:", w - 2)
+        if torrent:
+            scr.addnstr(6, 1, f"Enter without a search adds {os.path.basename(torrent)}", w - 2, curses.A_DIM)
         if error:
-            scr.addnstr(top + 7, 0, error, w - 1, curses.A_DIM)
-        scr.addnstr(h - 1, 0, "Enter search (the torrent if empty)  Tab YouTube Music / Soulseek  Esc quit", w - 1, curses.A_DIM)
-        scr.addnstr(top + 5, 0, "> " + text[-(w - 4):], w - 1)
+            scr.addnstr(8, 1, error, w - 2, curses.A_BOLD)
+        other = "YouTube Music" if where == "Soulseek" else "Soulseek"
+        scr.addnstr(h - 1, 0, f" Enter {'search' if text.strip() or not torrent else 'add the torrent'}  Tab {other}  Esc quit".ljust(w), w - 1, bar)
+        scr.addnstr(4, 1, "> " + text[-(w - 5):], w - 2)
         curses.curs_set(1)
         k = scr.get_wch()
         if k == "\x1b":
@@ -314,13 +314,9 @@ def source(scr, torrent, error, where):
             if text.strip() or torrent:
                 return where, text.strip()
         elif k == "\t":
-            where = "Soulseek" if where == "YouTube Music" else "YouTube Music"
-        elif k in (curses.KEY_BACKSPACE, "\x7f", "\b"):
-            text = text[:-1]
-        elif k == "\x15":  # Ctrl+U
-            text = ""
-        elif isinstance(k, str) and k.isprintable():
-            text += k
+            where = other
+        else:
+            text = typed(text, k)
 
 
 def yt_albums(query):
