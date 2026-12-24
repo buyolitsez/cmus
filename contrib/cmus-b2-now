@@ -412,7 +412,11 @@ def hook(args):
     except (FileNotFoundError, ValueError):
         prev_pid = prev_status = prev_file = ""
         prev_time = 0
-    q, files = at_once()
+    # The play queue is needed only around playing. Asked for while cmus starts, still paused, and loads it, the save
+    # would show an error in cmus.
+    q, files = query(), []
+    if q.get("status") == "playing" or (prev_pid == pid and prev_status == "playing"):
+        q, files = at_once()
     # What cmus does now, not what it said when it started this script: a track chosen while stopped is reported as
     # stopped and at once as playing, and the two scripts can get here the other way around.
     status = q.get("status") or (args[args.index("status") + 1] if "status" in args else "")
