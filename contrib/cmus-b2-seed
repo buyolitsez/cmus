@@ -37,7 +37,7 @@ import urllib.request
 
 import libtorrent as lt
 
-from cmus_b2 import dismiss, jobs
+from cmus_b2 import dismiss, jobs, refresh
 
 DATA = os.path.expanduser("~/.local/share/cmus-b2/seed")
 TORRENTS = os.path.join(DATA, "torrents.json")  # written by the commands, read by the service
@@ -346,8 +346,7 @@ def run():
                 now = {i: mtimes.get(p) for i, p in t["files"].items()}
                 if mtimes and now != t.get("mtimes") and h in handles:
                     for top in {p.split("/")[0] for p in t["files"].values()}:
-                        subprocess.run(["rclone", "rc", "vfs/refresh", f"dir={top}", "recursive=true"],
-                                       capture_output=True)
+                        refresh(f"dir={top}", "recursive=true")
                     handles[h].force_recheck()
                     t["mtimes"] = now
                     save(TORRENTS, torrents)

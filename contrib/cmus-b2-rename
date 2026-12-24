@@ -22,7 +22,7 @@ import sys
 
 import mutagen
 
-from cmus_b2 import REMOTE, cmus, option
+from cmus_b2 import REMOTE, cmus, option, refresh
 
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument("paths", nargs="+", help="pairs of an old and a new path under music/")
@@ -94,7 +94,7 @@ for old, new in pairs:
         sys.exit(f"{old} is not in the bucket.")
 # the mount keeps its directory listings a year (see rclone-b2music.service)
 for d in {os.path.dirname(x) for pair in pairs for x in pair}:
-    subprocess.run(["rclone", "rc", "vfs/refresh", f"dir={d}"], capture_output=True)
+    refresh(f"dir={d}")
 
 catalog = json.loads(gzip.decompress(cat("catalog.json.gz")))
 albums = [al for al in catalog["albums"] if any(moved(t["path"]) != t["path"] for t in al["tracks"])]
@@ -202,7 +202,7 @@ rclone("rcat", f"{a.remote}/state/renames.tsv", input=(listed + "".join(f"{o}\t{
 
 # the mount keeps its directory listings a year (see rclone-b2music.service)
 for d in {os.path.dirname(x) for pair in pairs for x in pair}:
-    subprocess.run(["rclone", "rc", "vfs/refresh", f"dir={d}"], capture_output=True)
+    refresh(f"dir={d}")
 playlists = os.path.expanduser("~/.config/cmus/playlists")
 for name in os.listdir(playlists) if os.path.isdir(playlists) else []:
     with open(os.path.join(playlists, name), encoding="utf-8", errors="surrogateescape") as f:
