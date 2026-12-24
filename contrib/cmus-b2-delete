@@ -17,7 +17,7 @@ import subprocess
 import sys
 import tempfile
 
-from cmus_b2 import OUT, REMOTE, cue_files, option, size, trash
+from cmus_b2 import OUT, REMOTE, cue_files, edit, option, size, trash
 
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument("files", nargs="+", help="files of the selected tracks, as cmus passes them")
@@ -68,11 +68,8 @@ total = sum(t.get("size", 0) for t in {t["path"]: t for t in gone}.values())
 if input(f"Delete {len(gone)} tracks, {size(total)}? They can be restored for 30 days. [y/N] ").strip().lower() != "y":
     sys.exit(0)
 
-for al in catalog["albums"]:
-    al["tracks"] = [t for t in al["tracks"] if t["path"] not in paths]
-catalog["albums"] = [al for al in catalog["albums"] if al["tracks"]]
 # the rest of an album's folder goes when no track of any album is left in it
-left = {t["path"] for al in catalog["albums"] for t in al["tracks"]}
+left = {t["path"] for al in catalog["albums"] for t in al["tracks"]} - paths
 hide = set(paths)
 for d in {al["dir"] for al in affected}:
     if not any(p.startswith(d + "/") for p in left):
@@ -86,11 +83,19 @@ with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt") as lst:
     rclone("delete", f"{a.remote}/music", "--files-from-raw", lst.name)
 if os.environ.get("CMUS_B2_MIRROR") == "1":
     # listed as the phone lists its deletes, so that arch trashes the copies in its music source
-    r = subprocess.run(["rclone", "cat", f"{a.remote}/state/deleted.tsv"], capture_output=True, text=True)
-    rclone("rcat", f"{a.remote}/state/deleted.tsv", input=(r.stdout if r.returncode == 0 else "") + "".join(f"{p}\n" for p in sorted(hide)))
-with gzip.open(catalog_file, "wt", encoding="utf-8") as f:
-    json.dump(catalog, f, ensure_ascii=False, separators=(",", ":"))
-rclone("copyto", catalog_file, f"{a.remote}/catalog.json.gz")
+    edit("state/deleted.tsv", lambda data: (data or b"") + "".join(f"{p}\n" for p in sorted(hide)).encode(), a.remote)
+
+
+def without_deleted(data):
+    c = json.loads(gzip.decompress(data))
+    for al in c["albums"]:
+        al["tracks"] = [t for t in al["tracks"] if t["path"] not in paths]
+    c["albums"] = [al for al in c["albums"] if al["tracks"]]
+    return gzip.compress(json.dumps(c, ensure_ascii=False, separators=(",", ":")).encode())
+
+
+with open(catalog_file, "wb") as f:
+    f.write(edit("catalog.json.gz", without_deleted, a.remote))
 
 trashed = 0
 if local:
