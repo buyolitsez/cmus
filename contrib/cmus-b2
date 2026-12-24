@@ -28,7 +28,7 @@ import os
 import subprocess
 import sys
 
-from cmus_b2 import trash
+from cmus_b2 import edit, trash
 
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument("--remote", default="b2music:buyolitsez-music", help="rclone path of the bucket")
@@ -116,8 +116,7 @@ if listed:
             os.rmdir(d)
             d = os.path.dirname(d)
     # paths added in the meantime wait for the next run
-    if deleted() == listed:
-        subprocess.run(["rclone", "deletefile", f"{a.remote}/state/deleted.tsv"], check=True)
+    edit("state/deleted.tsv", lambda data: (data or b"").removeprefix(listed.encode()), a.remote)
 # there are no ratings until tools/sync-ratings.py of b2-player first runs
 subprocess.run(["rclone", "copyto", f"{a.remote}/state/ratings.json", os.path.join(out, "ratings.json")], capture_output=True)
 

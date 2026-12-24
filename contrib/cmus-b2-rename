@@ -4,7 +4,7 @@
 The files are moved in the bucket (server-side copies; the old names are hidden, and the lifecycle rule
 removes them after 30 days) with their light copies in lite/, and the local copies in the music folder and
 download_dir are renamed. The catalog gets the new paths and the album ids make_catalog.py gives the new
-folders, with their covers and lyrics. The likes, playlists, history, ratings and the shared queue in state/
+folders, with their covers and lyrics. The likes, playlists, history, ratings, the shared queue and Recently played in state/
 get the new ids, and state/renames.tsv lists the renames, from which the phone renames its own copies of
 them. Then cmus's playlists get the new paths and cmus-b2 reloads the library.
 Shows what changes and asks first.
@@ -13,7 +13,6 @@ import argparse
 import concurrent.futures
 import gzip
 import hashlib
-import io
 import json
 import os
 import re
@@ -22,7 +21,7 @@ import sys
 
 import mutagen
 
-from cmus_b2 import REMOTE, cmus, option, refresh
+from cmus_b2 import REMOTE, cmus, edit, option, refresh
 
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument("paths", nargs="+", help="pairs of an old and a new path under music/")
@@ -44,7 +43,9 @@ def rclone(*args, **kw):
 
 def cat(name):
     r = subprocess.run(["rclone", "cat", f"{a.remote}/{name}"], capture_output=True)
-    return r.stdout if r.returncode == 0 and r.stdout else None  # B2 gives nothing, and no error, for a missing file
+    if r.returncode not in (0, 3, 4):  # 3 and 4: not found; a read that failed must not pass for that
+        sys.exit(f"{name}: {r.stderr.decode(errors='replace').strip()}")
+    return r.stdout or None  # B2 gives nothing, and no error, for a missing file
 
 
 def moved(s):
@@ -56,9 +57,9 @@ def moved(s):
 
 
 def remap(x):
-    """Every path in a JSON value, values and keys."""
+    """Every path in a JSON value, values and keys, and the albums that sessions were started from."""
     if isinstance(x, str):
-        return moved(x)
+        return f"album:{ids[x[6:]]}" if x.startswith("album:") and x[6:] in ids else moved(x)
     if isinstance(x, list):
         return [remap(v) for v in x]
     if isinstance(x, dict):
@@ -113,18 +114,27 @@ for al in albums:
         ids[al["id"]] = album_id(f"{moved(group)}\0{tag}")
 
 state = {}
-for name in ("likes.json", "playlists.json", "now-playing.json", "ratings.json", "obsessions.json"):
+for name in ("likes.json", "playlists.json", "now-playing.json", "sessions.json", "ratings.json", "obsessions.json"):
     raw = cat(f"state/{name}")
     if raw is not None:
         state[name] = json.loads(raw)
 history = (cat("state/history.tsv") or b"").decode("utf-8")
-new_state = {k: remap(v) for k, v in state.items() if k != "ratings.json"}
-if "ratings.json" in state:
-    new_state["ratings.json"] = {**state["ratings.json"], "albums": {
-        ids.get(k, k): v for k, v in state["ratings.json"].get("albums", {}).items()}}
 # "ms<TAB>track id", maybe "<TAB>device" after it
 plays = [line.split("\t") for line in history.splitlines()]
-new_history = "".join("\t".join([f[0], moved(f[1]), *f[2:]]) + "\n" for f in plays if len(f) > 1 and f[1])
+
+
+def rename_state(name, data):
+    """A file of state/ with the new paths and album ids."""
+    if data is None:
+        return None
+    if name == "history.tsv":
+        plays = [line.split("\t") for line in data.decode("utf-8").splitlines()]
+        new = "".join("\t".join([f[0], moved(f[1]), *f[2:]]) + "\n" for f in plays if len(f) > 1 and f[1])
+        return new.encode("utf-8")
+    old = json.loads(data)
+    new = {**old, "albums": {ids.get(k, k): v for k, v in old.get("albums", {}).items()}} if name == "ratings.json" else remap(old)
+    return json.dumps(new, ensure_ascii=False, indent=1).encode("utf-8") if new != old else None
+
 
 print("Renames:")
 for old, new in pairs:
@@ -166,17 +176,11 @@ print("Rewriting the catalog...")
 out = os.path.expanduser(os.environ.get("B2_PLAYER_OUT", "~/.cache/b2-player"))  # make_catalog.py's covers and lyrics
 for al in albums:
     old_id = al["id"]
-    al["dir"] = moved(al["dir"])
-    for t in al["tracks"]:
-        t["path"] = moved(t["path"])
     new_id = ids.get(old_id, old_id)
-    if new_id != old_id:
-        al["id"] = new_id
-        if al.get("cover"):
-            al["cover"] = f"covers/{new_id}.jpg"
-            subprocess.run(["rclone", "copyto", f"{a.remote}/covers/{old_id}.jpg", f"{a.remote}/covers/{new_id}.jpg"])
-            if os.path.exists(f"{out}/covers/{old_id}.jpg"):
-                os.replace(f"{out}/covers/{old_id}.jpg", f"{out}/covers/{new_id}.jpg")
+    if new_id != old_id and al.get("cover"):
+        subprocess.run(["rclone", "copyto", f"{a.remote}/covers/{old_id}.jpg", f"{a.remote}/covers/{new_id}.jpg"])
+        if os.path.exists(f"{out}/covers/{old_id}.jpg"):
+            os.replace(f"{out}/covers/{old_id}.jpg", f"{out}/covers/{new_id}.jpg")
     lyrics = cat(f"lyrics/{old_id}.json")
     if lyrics is not None:
         text = json.dumps(remap(json.loads(lyrics)), ensure_ascii=False)
@@ -186,19 +190,28 @@ for al in albums:
             f.write(text)
         if new_id != old_id and os.path.exists(f"{out}/lyrics/{old_id}.json"):
             os.remove(f"{out}/lyrics/{old_id}.json")
-buf = io.BytesIO()
-with gzip.open(buf, "wt", encoding="utf-8") as f:
-    json.dump(catalog, f, ensure_ascii=False, separators=(",", ":"))
-rclone("rcat", f"{a.remote}/catalog.json.gz", input=buf.getvalue())
+
+
+def rename_catalog(data):
+    c = json.loads(gzip.decompress(data))
+    for al in c["albums"]:
+        if any(moved(t["path"]) != t["path"] for t in al["tracks"]):
+            al["dir"] = moved(al["dir"])
+            for t in al["tracks"]:
+                t["path"] = moved(t["path"])
+            al["id"] = ids.get(al["id"], al["id"])
+            if al.get("cover"):
+                al["cover"] = f"covers/{al['id']}.jpg"
+    return gzip.compress(json.dumps(c, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+edit("catalog.json.gz", rename_catalog, a.remote)
 
 print("Updating the likes, playlists, history, ratings and the queue...")
-for name, value in new_state.items():
-    if value != state[name]:
-        rclone("rcat", f"{a.remote}/state/{name}", input=json.dumps(value, ensure_ascii=False, indent=1).encode("utf-8"))
-if new_history != history:
-    rclone("rcat", f"{a.remote}/state/history.tsv", input=new_history.encode("utf-8"))
-listed = (cat("state/renames.tsv") or b"").decode("utf-8")
-rclone("rcat", f"{a.remote}/state/renames.tsv", input=(listed + "".join(f"{o}\t{n}\n" for o, n in pairs)).encode("utf-8"))
+# as they are now, not as read before the question: likes and plays came in since
+for name in (*state, "history.tsv"):
+    edit(f"state/{name}", lambda data: rename_state(name, data), a.remote)
+edit("state/renames.tsv", lambda data: (data or b"") + "".join(f"{o}\t{n}\n" for o, n in pairs).encode("utf-8"), a.remote)
 
 # the mount keeps its directory listings a year (see rclone-b2music.service)
 for d in {os.path.dirname(x) for pair in pairs for x in pair}:

@@ -24,25 +24,19 @@ the session from where it is now: from here while cmus plays, else from wherever
 once the app is open, a computer once its watcher sees it (":bind common W push shell cmus-b2-now --to ", then
 p, m or a and Enter). Mac / Arch in the phone's device list has this watcher play
 on here what the phone played or the other computer plays. The one that played before stops once the other plays,
-so nothing goes quiet. While this computer plays, the phone's play, pause, skips and seeks act here.
+so nothing goes quiet. While this computer plays, the phone's play, pause, skips, seeks and edits of the queue act here.
 """
-import base64
 import fcntl
-import hashlib
 import json
 import os
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
 
-from cmus_b2 import OUT, REMOTE as BUCKET, catalog_tracks, cmus, key_of, query
+from cmus_b2 import OUT, REMOTE as BUCKET, b2_delete_version, b2_read, b2_write, catalog_tracks, cmus, edit, key_of, query
 
-REMOTE = BUCKET + "/state/now-playing.json"
-HISTORY = BUCKET + "/state/history.tsv"
-SESSIONS = BUCKET + "/state/sessions.json"
+NOW = "state/now-playing.json"
+REMOTE = f"{BUCKET}/{NOW}"
 SESSIONS_MAX = 50  # as in the app
 STATE = os.path.join(OUT, "now-playing-status")
 # the track playing now and how long it was heard, for the history
@@ -57,6 +51,8 @@ RESUMED = os.path.join(OUT, "now-playing-resumed.json")
 TO = os.path.join(OUT, "now-playing-to")
 # the device cmus took the queue over from on its ask, and the file it plays: each play of that file written has it stop
 FROM = os.path.join(OUT, "now-playing-from")
+# the time of the last file sent here that was acted on
+HANDLED = os.path.join(OUT, "now-playing-handled")
 # there while resume() starts a track and seeks: the play cmus reports before the seek is not written
 RESUMING = os.path.join(OUT, "now-playing-resuming")
 # there while the watcher pauses cmus for the device that took over: that pause is not written over its play
@@ -68,110 +64,34 @@ QUEUE_MAX, PAST_MAX = 200, 100  # as in the app
 DEVICE = os.environ.get("CMUS_B2_DEVICE") or ("mac" if sys.platform == "darwin" else "arch")
 
 
-# B2 sign-in kept between runs: rclone signs in anew on each call, 2 of its 2.5 s per read
-AUTH = os.path.join(OUT, "b2-auth.json")
 # the file id of the now-playing.json written last from here, removed once a newer one is up
 UPLOADED = os.path.join(OUT, "now-playing-uploaded")
 
 
-def b2_auth(fresh=False):
-    """The API and download URLs, the token and the bucket id, from the key of the rclone remote;
-    None when rclone keeps no plain key."""
-    if not fresh:
-        try:
-            with open(AUTH) as f:
-                auth = json.load(f)
-            if "api" in auth:
-                return auth
-        except (FileNotFoundError, ValueError):
-            pass
-    r = subprocess.run(["rclone", "config", "dump"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
-    conf = json.loads(r.stdout).get(BUCKET.split(":")[0], {}) if r.returncode == 0 else {}
-    if conf.get("type") != "b2" or not conf.get("account") or not conf.get("key"):
-        return None
-    req = urllib.request.Request("https://api.backblazeb2.com/b2api/v2/b2_authorize_account", headers={
-        "Authorization": "Basic " + base64.b64encode(f"{conf['account']}:{conf['key']}".encode()).decode()})
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        a = json.load(resp)
-    auth = {"url": a["downloadUrl"], "api": a["apiUrl"], "token": a["authorizationToken"]}
-    name = REMOTE.split(":", 1)[1].split("/", 1)[0]
-    auth["bucket"] = a.get("allowed", {}).get("bucketId") or next(
-        b["bucketId"] for b in api(auth, "b2_list_buckets", {"accountId": a["accountId"], "bucketName": name})["buckets"])
-    save_auth(auth)
-    return auth
-
-
-def api(auth, call, body):
-    req = urllib.request.Request(f"{auth['api']}/b2api/v2/{call}", json.dumps(body).encode(), {"Authorization": auth["token"]})
-    with urllib.request.urlopen(req, timeout=3) as resp:
-        return json.load(resp)
-
-
-def save_auth(auth):
-    with open(os.open(AUTH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-        json.dump(auth, f)
-
-
 def upload(data):
-    """Writes now-playing.json with the kept sign-in and upload URL (~0.7 s), then removes the version it replaces;
-    False when there is no kept sign-in to use. A refused upload URL (expired, or the pod busy) is asked for anew."""
-    key = REMOTE.split(":", 1)[1].split("/", 1)[1]
-    for attempt in range(3):
-        auth = b2_auth(attempt == 2)
-        if not auth:
-            return False
-        try:
-            if "upload" not in auth:
-                up = api(auth, "b2_get_upload_url", {"bucketId": auth["bucket"]})
-                auth["upload"] = [up["uploadUrl"], up["authorizationToken"]]
-                save_auth(auth)
-            url, token = auth["upload"]
-            req = urllib.request.Request(url, data, {
-                "Authorization": token, "X-Bz-File-Name": urllib.parse.quote(key),
-                "Content-Type": "application/json", "X-Bz-Content-Sha1": hashlib.sha1(data).hexdigest()})
-            with urllib.request.urlopen(req, timeout=3) as resp:
-                file_id = json.load(resp)["fileId"]
-        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as e:
-            if isinstance(e, urllib.error.HTTPError) and e.code not in (401, 408, 500, 503):
-                raise
-            auth.pop("upload", None)
-            save_auth(auth)
-            if attempt == 2:
-                raise
-            continue
-        # the bucket keeps every version: only the newest one is worth keeping
-        try:
-            with open(UPLOADED) as f:
-                old = f.read().strip()
-            if old and old != file_id:
-                api(auth, "b2_delete_file_version", {"fileName": key, "fileId": old})
-        except (FileNotFoundError, OSError):
-            pass
-        with open(UPLOADED, "w") as f:
-            f.write(file_id)
-        return True
-    return False
+    """Writes now-playing.json with the kept sign-in (~0.7 s), then removes the version it replaces; False without one."""
+    file_id = b2_write(NOW, data)
+    if not file_id:
+        return False
+    # the bucket keeps every version: only the newest one is worth keeping
+    try:
+        with open(UPLOADED) as f:
+            old = f.read().strip()
+        if old and old != file_id:
+            b2_delete_version(NOW, old)
+    except OSError:
+        pass
+    with open(UPLOADED, "w") as f:
+        f.write(file_id)
+    return True
 
 
 def fetch():
     """state/now-playing.json, by one GET with the kept sign-in (~0.3 s), else by rclone."""
-    bucket, key = REMOTE.split(":", 1)[1].split("/", 1)
     try:
-        for fresh in (False, True):
-            auth = b2_auth(fresh)
-            if not auth:
-                break
-            req = urllib.request.Request(f"{auth['url']}/file/{bucket}/{urllib.parse.quote(key)}",
-                                         headers={"Authorization": auth["token"], "Cache-Control": "no-cache"})
-            try:
-                # short: a stalled request is better tried again on the next look
-                with urllib.request.urlopen(req, timeout=3) as resp:
-                    return json.load(resp)
-            except urllib.error.HTTPError as e:
-                if e.code == 404:
-                    return None
-                if e.code != 401:
-                    raise
+        got = b2_read(NOW)
+        if got:
+            return json.loads(got[0]) if got[0] else None
     except (OSError, ValueError):
         pass
     r = subprocess.run(["rclone", "cat", REMOTE], capture_output=True)
@@ -194,6 +114,22 @@ def taken_over(h, since):
     """Another device plays on from here since then: the play written by the phone, or by the computer the phone
     sent the queue to, names this one as the device that stops. One still on its way to another computer is not yet."""
     return bool(h and h.get("from") == DEVICE and h.get("playing") and h["device"] != DEVICE and not h.get("to") and h["time"] > since)
+
+
+def sent_here(h):
+    """Sent here from the phone or the other computer in the last 10 minutes and not acted on yet."""
+    if not h or h.get("to") != DEVICE or time.time() * 1000 - h["time"] > 600_000:
+        return False
+    try:
+        with open(HANDLED) as f:
+            return f.read() != str(h["time"])
+    except FileNotFoundError:
+        return True
+
+
+def handled(h):
+    with open(HANDLED, "w") as f:
+        f.write(str(h["time"]))
 
 
 def album_of(tracks, tid):
@@ -279,6 +215,17 @@ def upcoming(tid, q, files, tracks):
     return queue + [i for i in album_rest(tracks, tid) if i not in queued]
 
 
+def preload(tids, q, tracks):
+    """Loads the start of the next track into the cache of the bucket mount: cmus opens a file only as the one before
+    ends, and the first read from the bucket takes 1 to 4 s, a pause between the tracks."""
+    key = next((k for i, k, _, _ in tracks if i == tids[0]), None) if tids else None
+    # a track of a CUE sheet is mostly in the file that plays already
+    if not isinstance(key, str) or os.path.exists(os.path.join(q.get("set download_dir", ""), key)):
+        return
+    subprocess.Popen(["head", "-c", "4000000", os.path.join(q.get("set bucket_dir", ""), key)], start_new_session=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def save_session(h):
     """The session of a file taken over here, or of one started here."""
     with open(SESSION, "w") as f:
@@ -292,14 +239,16 @@ def archive(h):
         return
     e = {k: v for k, v in h.items() if k not in ("version", "to", "from", "action", "playing")}
     e.setdefault("session", h["time"])
-    r = subprocess.run(["rclone", "cat", SESSIONS], capture_output=True)
-    sessions = json.loads(r.stdout)["sessions"] if r.returncode == 0 and r.stdout else []
+
     def key(s):  # one entry per album or playlist: what it can be built from, else its name
         return s.get("source") or "name:" + s.get("name", "")
-    sessions = [e] + [s for s in sessions if s.get("session", s["time"]) != e["session"] and key(s) != key(e)]
-    sessions.sort(key=lambda s: -s["time"])
-    text = json.dumps({"version": 1, "sessions": sessions[:SESSIONS_MAX]}, indent=1, ensure_ascii=False)
-    subprocess.run(["rclone", "rcat", SESSIONS], input=text.encode(), check=True)
+
+    def add(data):
+        sessions = json.loads(data)["sessions"] if data else []
+        sessions = [e] + [s for s in sessions if s.get("session", s["time"]) != e["session"] and key(s) != key(e)]
+        sessions.sort(key=lambda s: -s["time"])
+        return json.dumps({"version": 1, "sessions": sessions[:SESSIONS_MAX]}, indent=1, ensure_ascii=False).encode()
+    edit("state/sessions.json", add)
 
 
 def write(past, queue, position, playing, to=None, frm=None):
@@ -354,27 +303,23 @@ def listen(tid, duration, playing):
         s["since"] = now
     with open(LISTEN, "w") as f:
         json.dump(s, f)
-    if os.path.exists(PENDING):
-        upload_history()
 
 
 def upload_history():
-    """Adds the plays counted here to state/history.tsv. They stay pending until a later read finds them there,
-    so a play lost to the phone writing the file at the same moment goes up again."""
-    with open(PENDING) as f:
-        pending = f.read().splitlines()
-    r = subprocess.run(["rclone", "cat", HISTORY], capture_output=True, text=True)
-    if r.returncode != 0:
+    """Adds the plays counted here to state/history.tsv."""
+    try:
+        with open(PENDING) as f:
+            pending = f.read().splitlines()
+    except FileNotFoundError:
         return
-    there = {tuple(line.split("\t")[:2]) for line in r.stdout.splitlines()}
-    missing = [line for line in pending if tuple(line.split("\t")[:2]) not in there]
-    if missing:
-        text = r.stdout + ("\n" if r.stdout and not r.stdout.endswith("\n") else "") + "".join(f"{line}\n" for line in missing)
-        subprocess.run(["rclone", "rcat", HISTORY], input=text.encode(), check=True)
-        with open(PENDING, "w") as f:
-            f.write("".join(f"{line}\n" for line in missing))
-    else:
-        os.remove(PENDING)
+
+    def add(data):
+        text = (data or b"").decode()
+        there = {tuple(line.split("\t")[:2]) for line in text.splitlines()}
+        missing = [line for line in pending if tuple(line.split("\t")[:2]) not in there]
+        return (text + ("\n" if text and not text.endswith("\n") else "") + "".join(f"{line}\n" for line in missing)).encode() if missing else None
+    edit("state/history.tsv", add)
+    os.remove(PENDING)
 
 
 def take(path):
@@ -417,6 +362,7 @@ def hook(args):
     q, files = query(), []
     if q.get("status") == "playing" or (prev_pid == pid and prev_status == "playing"):
         q, files = at_once()
+    asked = time.time()
     # What cmus does now, not what it said when it started this script: a track chosen while stopped is reported as
     # stopped and at once as playing, and the two scripts can get here the other way around.
     status = q.get("status") or (args[args.index("status") + 1] if "status" in args else "")
@@ -455,8 +401,8 @@ def hook(args):
     # however long ago; one still playing on another device stops there.
     if status == "playing" and prev_pid == pid and prev_status in ("paused", "stopped") and prev_file == file:
         h = fetch()
-        # one sent here was played on by the watcher already
-        if h and h.get("device") != DEVICE and h.get("to") != DEVICE and \
+        # one sent here to play was played on by the watcher already
+        if h and h.get("device") != DEVICE and (h.get("to") != DEVICE or h.get("action") == "queue") and \
                 resume(h, skip_finished=True, frm=h["device"] if h.get("playing") else None) == 0:
             return
     if status == "playing" or (prev_pid == pid and prev_status == "playing"):
@@ -478,9 +424,16 @@ def hook(args):
                         frm = old["device"]
                         with open(FROM, "w") as f:
                             f.write(f"{frm}\n{file}")
-            write(played(tid, tracks), [tid] + upcoming(tid, q, files, tracks), float(q.get("position", 0)), status == "playing",
-                  to, frm)
+            # a button pressed on the phone just now is not written over: the watcher acts on it, and that is written
+            if status != "playing" or not sent_here(fetch()):
+                position = float(q.get("position", 0)) + (time.time() - asked if status == "playing" else 0)
+                write(played(tid, tracks), [tid] + upcoming(tid, q, files, tracks), position, status == "playing", to, frm)
             archive(old)
+        # with shuffle over tracks only cmus knows the next one, unless the play queue has it
+        if tid and status == "playing" and (files or q.get("set shuffle") != "tracks"):
+            preload(upcoming(tid, q, files, tracks), q, tracks)
+        # after the write above, which another device may wait for
+        upload_history()
     # while cmus does not play, the status line shows what the phone plays; while it plays, the phone may take over
     subprocess.Popen([sys.argv[0], "--watch"], start_new_session=True, stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -506,22 +459,34 @@ def remote_at(h, tracks):
 def watch():
     """While cmus runs. Not playing: what the phone plays, in the status line. The position moves on in cmus
     itself; the file is read again as the track ends there, and every 2 s for a pause, a skip or a queue sent here.
-    Playing: every 2 s, for the phone playing on from here, which pauses cmus, or its buttons acting here."""
+    Playing: every 2 s, for the phone playing on from here, which pauses cmus, its buttons and edits of the queue
+    acting here, or a seek."""
     lock = open(os.path.join(OUT, "now-playing-watch.lock"), "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         return 0  # one watcher is enough
-    tracks, catalog_mtime, shown, sent = {}, None, None, None
-    while (status := query().get("status")):
+    tracks, ids, catalog_mtime, shown = {}, {}, None, None
+    while (status := (q := query()).get("status")):
+        asked = time.time()
         h = fetch()
-        # Sent here from the phone in the last 10 minutes: play that track from that spot, or pause, as its
-        # buttons ask while this computer plays or was paused from there.
-        if h and h.get("to") == DEVICE and h["time"] != sent and time.time() * 1000 - h["time"] < 600_000:
-            sent = h["time"]
+        mtime = os.path.getmtime(os.path.join(OUT, "catalog.json.gz"))
+        if mtime != catalog_mtime:
+            catalog = list(catalog_tracks())
+            tracks = {tid: (t["title"], t.get("artist") or al.get("artist", ""), t["duration"]) for tid, _, t, al in catalog}
+            ids = {k: tid for tid, k, _, _ in catalog}
+            catalog_mtime = mtime
+        tid = ids.get(key_of(q.get("file", ""), (q.get("set bucket_dir"), q.get("set download_dir"))))
+        # Play that track from that spot, or pause, as the phone's buttons ask while this computer plays or was
+        # paused from there.
+        if sent_here(h):
+            handled(h)
             if h.get("action") == "pause":
                 if status == "playing":
                     cmus("-C", "player-pause-playback")
+            elif h.get("action") == "queue":
+                if status == "playing":
+                    edited(h, q, tid)
             else:
                 # Played on from another device: each write of this play names it, so that one stops.
                 frm = h.get("from") or h["device"] if status != "playing" else None
@@ -533,6 +498,10 @@ def watch():
             if taken_over(h, os.path.getmtime(STATE) * 1000):
                 open(QUIET, "w").close()
                 cmus("-C", "player-pause-playback")
+            # a seek here, or a wait for the network: the other devices show and take over the spot written
+            elif h and h["device"] == DEVICE and h.get("playing") and not h.get("to") and \
+                    tid == h["track"] and abs(float(q["position"]) - h["position_ms"] / 1000 - (asked - h["time"] / 1000)) > 5:
+                hook(["status", "playing"])
             shown = 0  # the line cmus still keeps, or its clearing, is sent again on a pause
             time.sleep(2)
             continue
@@ -541,10 +510,6 @@ def watch():
         # Every 2 s however long nothing changed, so a play sent here from the phone starts at once.
         wait = 2
         if h and h.get("device") != DEVICE:
-            mtime = os.path.getmtime(os.path.join(OUT, "catalog.json.gz"))
-            if mtime != catalog_mtime:
-                tracks = {tid: (t["title"], t.get("artist") or al.get("artist", ""), t["duration"]) for tid, _, t, al in catalog_tracks()}
-                catalog_mtime = mtime
             at = remote_at(h, tracks)
             if at:
                 (title, artist, duration), pos = at
@@ -633,10 +598,38 @@ def plays_album(q, files):
     return set(files) <= set(cmus("-C", "save -L -").splitlines())
 
 
+def fill_queue(queue, q, tracks):
+    """Puts the tracks after queue[0], which plays, into the play queue in place of what is there, unless they are the
+    rest of the album, which cmus plays by itself."""
+    bucket = q["set bucket_dir"]
+    files = {tid: k for tid, k, _, _ in tracks}
+    rest = [i for i in queue[1:] if i in files]
+    album = album_rest(tracks, queue[0])
+    # a long queue is cut off in the shared file
+    if (rest == album or len(queue) >= QUEUE_MAX and rest == album[:len(rest)] or not rest) and \
+            plays_album(q, [file_of(files[i], bucket) for i in [queue[0], *album]]):
+        rest = []
+    # The queue ends where it did on the phone: cmus would go on with the album of this track, also with what the
+    # phone's filter left out or shuffle played already.
+    cmus("-C", f"set stop_after_queue={'true' if rest else 'false'}")
+    cmus("-c", "-q")
+    rest = [file_of(files[i], bucket) for i in rest]
+    if rest:
+        # As one playlist: cmus takes the tracks from its library, without a look at each file on the mount, which took
+        # seconds for a long queue and had the hook write it cut short.
+        path = os.path.join(OUT, "now-playing-resume.m3u")
+        with open(path, "w") as f:
+            f.write("".join(f"{x}\n" for x in rest))
+        cmus("-q", path)
+    with open(RESUMED, "w") as f:
+        json.dump(rest, f)
+
+
 def resume(h, skip_finished=False, frm=None):
     if not h:
         cmus("-C", "echo Nothing to continue")
         return 1
+    handled(h)
     q = query()
     bucket = q.get("set bucket_dir", "")
     tracks = list(catalog_tracks())
@@ -659,6 +652,8 @@ def resume(h, skip_finished=False, frm=None):
     try:
         cmus("-c", "-q")
         cmus("-C", f"player-play {filename}")
+        # first of all, as a skip before the queue is there goes to some other track
+        fill_queue(h.get("queue") or [h["track"]], q, tracks)
         # over the rclone mount the file takes a moment to open, and a seek before that is lost
         for _ in range(100):
             q = query()
@@ -666,34 +661,25 @@ def resume(h, skip_finished=False, frm=None):
                 break
             time.sleep(0.1)
         cmus("-C", f"seek {int(position)}")
-        # The rest of the queue goes into the play queue, unless it is the rest of the album, which cmus plays by itself.
-        # As one playlist: cmus takes the tracks from its library, without a look at each file on the mount, which took
-        # seconds for a long queue and had the hook write it cut short.
-        rest = [i for i in h.get("queue", [])[1:] if i in by_id]
-        album = album_rest(tracks, h["track"])
-        if rest == album[:len(rest)] and plays_album(q, [filename] + [file_of(by_id[i][0], bucket) for i in album]):
-            rest = []
-        # The queue ends where it did on the phone: cmus would go on with the album of this track, also with what the
-        # phone's filter left out or shuffle played already.
-        cmus("-C", f"set stop_after_queue={'true' if rest else 'false'}")
-        files = [file_of(by_id[i][0], bucket) for i in rest]
-        if files:
-            path = os.path.join(OUT, "now-playing-resume.m3u")
-            with open(path, "w") as f:
-                f.write("".join(f"{x}\n" for x in files))
-            cmus("-q", path)
         # Written at once, not after the hooks cmus started meanwhile (each reads the catalog, seconds in all):
-        # the device that played stops as soon as this one plays. But after the queue: a skip before it is there
-        # went to a random track.
+        # the device that played stops as soon as this one plays.
         try:
             write(h.get("past", []), h.get("queue") or [h["track"]], position, True, frm=frm)
         except (OSError, ValueError, subprocess.CalledProcessError):
             pass
     finally:
         os.remove(RESUMING)
-    with open(RESUMED, "w") as f:
-        json.dump(files, f)
     return 0
+
+
+def edited(h, q, tid):
+    """The queue was edited on the phone while tid plays here: what comes after it changes, the track itself plays on.
+    Not when cmus has gone on to a track outside that queue; the phone then gets what plays here back."""
+    if tid in h["queue"]:
+        save_shared(h["past"] + h["queue"])
+        save_session(h)
+        fill_queue(h["queue"][h["queue"].index(tid):], q, list(catalog_tracks()))
+    hook(["status", "playing"])
 
 
 if __name__ == "__main__":
