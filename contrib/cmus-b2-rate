@@ -12,9 +12,7 @@ import subprocess
 import sys
 import time
 
-from cmus_b2 import OUT, REMOTE as BUCKET, catalog_tracks, clean, cmus, key_of, option
-
-REMOTE = BUCKET + "/state/ratings.json"
+from cmus_b2 import OUT, catalog_tracks, clean, cmus, edit, key_of, option
 
 
 def main():
@@ -50,13 +48,14 @@ def main():
     cmus("-C", f"set album_ratings_file={ratings_file}")
     cmus("-C", f"echo Rated {rating}: {what}")
 
-    # a missing file gives empty output; a failed read must not pass for one, or every other rating is lost
-    r = subprocess.run(["rclone", "cat", REMOTE], capture_output=True, check=True)
-    state = json.loads(r.stdout) if r.stdout else {"version": 1, "albums": {}}
     now = int(time.time() * 1000)
-    for aid in selected:
-        state["albums"][aid] = {"rating": rating, "time": now, "pending": True}
-    subprocess.run(["rclone", "rcat", REMOTE], input=json.dumps(state, indent=1, ensure_ascii=False).encode(), check=True)
+
+    def change(data):
+        state = json.loads(data) if data else {"version": 1, "albums": {}}
+        for aid in selected:
+            state["albums"][aid] = {"rating": rating, "time": now, "pending": True}
+        return json.dumps(state, indent=1, ensure_ascii=False).encode()
+    edit("state/ratings.json", change)
     subprocess.run([os.path.join(os.path.dirname(os.path.realpath(__file__)), "cmus-b2"), "--likes"], check=True)
     return 0
 

@@ -21,7 +21,7 @@ import time
 import unicodedata
 import uuid
 
-from cmus_b2 import OUT, REMOTE, catalog_tracks, cmus, key_of, query
+from cmus_b2 import OUT, REMOTE, catalog_tracks, cmus, edit, key_of, query
 
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument("--dry-run", action="store_true", help="print what would change, change nothing")
@@ -68,16 +68,10 @@ def track_of(line):
             return tid
         path = path.split("/", 1)[1]
 
-def fetch():
-    r = subprocess.run(["rclone", "cat", f"{REMOTE}/state/playlists.json"], capture_output=True)
-    if r.returncode:
-        sys.exit(f"state/playlists.json: {r.stderr.decode(errors='replace').strip()}")
-    return r.stdout
-
-
-fetched = fetch()
-remote_json = json.loads(fetched)
-remote = remote_json.get("playlists", [])
+r = subprocess.run(["rclone", "cat", f"{REMOTE}/state/playlists.json"], capture_output=True)
+if r.returncode:
+    sys.exit(f"state/playlists.json: {r.stderr.decode(errors='replace').strip()}")
+remote = json.loads(r.stdout).get("playlists", [])
 try:
     with open(state_file, encoding="utf-8") as f:
         state = json.load(f)
@@ -179,16 +173,21 @@ def diff(old, new, where):
         print(f"{where}: playlist {pl['name']!r} deleted, {len(pl['tracks'])} tracks")
 
 
+def send(data):
+    """The local edits on the bucket's copy as it is now: the phone or the other computer may have written meanwhile."""
+    global merged
+    latest = json.loads(data)
+    theirs = latest.get("playlists", [])
+    merged = merge(list(base.values()), local, theirs)
+    return json.dumps(dict(latest, playlists=merged), ensure_ascii=False, indent=1).encode("utf-8") if merged != theirs else None
+
+
 # the phone
 if merged != remote:
     if a.dry_run:
         diff(remote, merged, "phone")
     else:
-        # the phone or the other computer wrote meanwhile: the next run merges with that
-        if fetch() != fetched:
-            sys.exit("state/playlists.json changed meanwhile, next time")
-        data = json.dumps(dict(remote_json, playlists=merged), ensure_ascii=False, indent=1).encode("utf-8")
-        subprocess.run(["rclone", "rcat", f"{REMOTE}/state/playlists.json"], input=data, check=True)
+        edit("state/playlists.json", send)
 
 # cmus: playlists new on the phone or renamed there get a file name
 merged_ids = {pl["id"] for pl in merged}
