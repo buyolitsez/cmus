@@ -363,11 +363,6 @@ static struct tree_track *artist_first_track(const struct artist *artist)
 	return album_first_track(to_album(rb_first(&artist->album_root)));
 }
 
-static struct tree_track *normal_get_first(void)
-{
-	return artist_first_track(to_artist(rb_first(&lib_artist_root)));
-}
-
 static struct tree_track *album_last_track(const struct album *album)
 {
 	return to_tree_track(rb_last(&album->track_root));
@@ -378,27 +373,56 @@ static struct tree_track *artist_last_track(const struct artist *artist)
 	return album_last_track(to_album(rb_last(&artist->album_root)));
 }
 
-static struct tree_track *normal_get_last(void)
+/* the filter hid the current track: aaa_mode still means its artist or album */
+static int hidden_cur_track_filter(const struct album *album)
 {
-	return artist_last_track(to_artist(rb_last(&lib_artist_root)));
-}
-
-/* a filter (e.g. liked tracks) leaves a track or two per album: play across all of them */
-static enum aaa_mode lib_aaa_mode(void)
-{
-	return filter ? AAA_MODE_ALL : aaa_mode;
+	if (!cur_track_ti || !filter)
+		return 1;
+	if (!u_strcase_equal(album->artist->name, tree_artist_name(cur_track_ti)))
+		return 0;
+	return aaa_mode == AAA_MODE_ARTIST ||
+		u_strcase_equal(album->name, tree_album_name(cur_track_ti));
 }
 
 static int aaa_mode_filter(const struct album *album)
 {
-	if (lib_aaa_mode() == AAA_MODE_ALBUM)
+	if (aaa_mode == AAA_MODE_ALL)
+		return 1;
+
+	if (!lib_cur_track)
+		return hidden_cur_track_filter(album);
+
+	if (aaa_mode == AAA_MODE_ALBUM)
 		return CUR_ALBUM == album;
 
-	if (lib_aaa_mode() == AAA_MODE_ARTIST)
-		return CUR_ARTIST == album->artist;
+	/* AAA_MODE_ARTIST */
+	return CUR_ARTIST == album->artist;
+}
 
-	/* AAA_MODE_ALL */
-	return 1;
+static struct tree_track *normal_get_first(void)
+{
+	struct rb_node *a, *b;
+
+	for (a = rb_first(&lib_artist_root); a; a = rb_next(a)) {
+		for (b = rb_first(&to_artist(a)->album_root); b; b = rb_next(b)) {
+			if (aaa_mode_filter(to_album(b)))
+				return album_first_track(to_album(b));
+		}
+	}
+	return NULL;
+}
+
+static struct tree_track *normal_get_last(void)
+{
+	struct rb_node *a, *b;
+
+	for (a = rb_last(&lib_artist_root); a; a = rb_prev(a)) {
+		for (b = rb_last(&to_artist(a)->album_root); b; b = rb_prev(b)) {
+			if (aaa_mode_filter(to_album(b)))
+				return album_last_track(to_album(b));
+		}
+	}
+	return NULL;
 }
 
 static int cur_album_filter(const struct album *album)
@@ -579,8 +603,10 @@ static void free_lib_track(struct editable *e, struct list_head *item)
 	struct tree_track *track = (struct tree_track *)to_simple_track(item);
 	struct track_info *ti = tree_track_info(track);
 
-	if (track == lib_cur_track)
+	if (track == lib_cur_track) {
+		lib_store_cur_track(ti);
 		lib_cur_track = NULL;
+	}
 
 	if (remove_from_hash)
 		hash_remove(ti);
@@ -643,7 +669,7 @@ struct track_info *lib_goto_next(void)
 		track = (struct tree_track *)simple_list_get_next(&lib_editable.head,
 				(struct simple_track *)lib_cur_track, aaa_mode_filter, true);
 	} else {
-		track = normal_get_next(lib_aaa_mode(), true, false);
+		track = normal_get_next(aaa_mode, true, false);
 	}
 	return lib_set_track(track);
 }
@@ -674,7 +700,7 @@ struct track_info *lib_goto_prev(void)
 		track = (struct tree_track *)simple_list_get_prev(&lib_editable.head,
 				(struct simple_track *)lib_cur_track, aaa_mode_filter, true);
 	} else {
-		track = normal_get_prev(lib_aaa_mode(), true, false);
+		track = normal_get_prev(aaa_mode, true, false);
 	}
 	return lib_set_track(track);
 }
@@ -698,7 +724,7 @@ struct track_info *lib_goto_next_album(void)
 		track = (struct tree_track *)simple_list_get_next(&lib_editable.head,
 				(struct simple_track *)track, aaa_mode_filter, true);
 	} else {
-		track = normal_get_next(lib_aaa_mode(), true, true);
+		track = normal_get_next(aaa_mode, true, true);
 	}
 
 	return lib_set_track(track);
@@ -726,7 +752,7 @@ struct track_info *lib_goto_prev_album(void)
 				(struct simple_track *)track, aaa_mode_filter, true);
 		track = sorted_album_first_track(track);
 	} else {
-		track = normal_get_prev(lib_aaa_mode(), true, true);
+		track = normal_get_prev(aaa_mode, true, true);
 		if (track)
 			track = album_first_track(track->album);
 	}
@@ -959,6 +985,8 @@ void lib_set_filter(struct expr *expr, const char *str)
 		track_info_ref(sel_track_ti);
 	}
 	do_lib_filter(clear_before);
+	/* the current track goes first, so that shuffle plays all that the filter shows */
+	lib_reshuffle();
 	restore_sel_track();
 	if (win == lib_tree_win)
 		lib_cur_win = lib_tree_win;

@@ -100,10 +100,10 @@ struct shuffle_info *shuffle_list_get_next(struct rb_root *root, struct shuffle_
 	if (!cur) {
 		if (auto_reshuffle)
 			shuffle_list_reshuffle(root);
-		return tree_node_to_shuffle_info(rb_first(root));
+		node = rb_first(root);
+	} else {
+		node = rb_next(&cur->tree_node);
 	}
-
-	node = rb_next(&cur->tree_node);
 again:
 	while (node) {
 		struct shuffle_info *track = tree_node_to_shuffle_info(node);
@@ -112,7 +112,7 @@ again:
 			return track;
 		node = rb_next(node);
 	}
-	if (repeat) {
+	if (cur && repeat) {
 		if (auto_reshuffle)
 			shuffle_list_reshuffle(root);
 		node = rb_first(root);
@@ -129,10 +129,10 @@ struct shuffle_info *shuffle_list_get_prev(struct rb_root *root, struct shuffle_
 	if (!cur) {
 		if (auto_reshuffle)
 			shuffle_list_reshuffle(root);
-		return tree_node_to_shuffle_info(rb_last(root));
+		node = rb_last(root);
+	} else {
+		node = rb_prev(&cur->tree_node);
 	}
-
-	node = rb_prev(&cur->tree_node);
 again:
 	while (node) {
 		struct shuffle_info *track = tree_node_to_shuffle_info(node);
@@ -141,7 +141,7 @@ again:
 			return track;
 		node = rb_prev(node);
 	}
-	if (repeat) {
+	if (cur && repeat) {
 		if (auto_reshuffle)
 			shuffle_list_reshuffle(root);
 		node = rb_last(root);
@@ -155,13 +155,10 @@ struct simple_track *simple_list_get_next(struct list_head *head, struct simple_
 {
 	struct list_head *item;
 
-	if (cur == NULL) {
-		if (!allow_repeat)
-			return NULL;
-		return to_simple_track(head->next);
-	}
+	if (cur == NULL && !allow_repeat)
+		return NULL;
 
-	item = cur->node.next;
+	item = cur ? cur->node.next : head->next;
 again:
 	while (item != head) {
 		struct simple_track *track = to_simple_track(item);
@@ -171,7 +168,7 @@ again:
 		item = item->next;
 	}
 	item = head->next;
-	if (allow_repeat && repeat)
+	if (cur && allow_repeat && repeat)
 		goto again;
 	return NULL;
 }
@@ -181,13 +178,10 @@ struct simple_track *simple_list_get_prev(struct list_head *head, struct simple_
 {
 	struct list_head *item;
 
-	if (cur == NULL) {
-		if (!allow_repeat)
-			return NULL;
-		return to_simple_track(head->prev);
-	}
+	if (cur == NULL && !allow_repeat)
+		return NULL;
 
-	item = cur->node.prev;
+	item = cur ? cur->node.prev : head->prev;
 again:
 	while (item != head) {
 		struct simple_track *track = to_simple_track(item);
@@ -197,7 +191,7 @@ again:
 		item = item->prev;
 	}
 	item = head->prev;
-	if (allow_repeat && repeat)
+	if (cur && allow_repeat && repeat)
 		goto again;
 	return NULL;
 }

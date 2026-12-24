@@ -146,7 +146,7 @@ as in the app (b2-player's `core/`): it finds and plays music in this cmus, answ
 likes and playlists after `y`. Install it from b2-player as its README says (JDK 21); it uses `ANTHROPIC_API_KEY=...` in
 `~/.config/cmus-b2/env`.
 
-Filters: `H` switches between only liked tracks and all of them (`:filter lastfm_loved`; the same filter twice clears it; `:filter downloaded`, `:filter`). While a filter is on, playback goes on across all its tracks whatever `aaa_mode` says.
+Filters: `H` switches between only liked tracks and all of them (`:filter lastfm_loved`; the same filter twice clears it; `:filter downloaded`, `:filter`). `aaa_mode` (`m`) holds with a filter too: with `artist` or `album` only the liked tracks of that artist or album play, with `all` those of the whole library.
 
 Adding albums from a torrent, YouTube Music or Soulseek: `:bind common T shell footclient -N <repo>/contrib/cmus-b2-add` (or `a`
 in the torrents view) opens a window where Enter takes the newest `.torrent` with music in `~/Downloads`, or you type a
