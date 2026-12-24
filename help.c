@@ -71,7 +71,7 @@ static int help_search_matches(void *data, struct iter *iter, const char *text)
 				matched = 1;
 				break;
 			}
-			if (ent->type == HE_TEXT) {
+			if (ent->type == HE_TEXT || ent->type == HE_SECTION) {
 				if (!u_strcasestr(ent->text, words[i]))
 					break;
 			} else if (ent->type == HE_BOUND) {
@@ -98,49 +98,82 @@ static const struct searchable_ops help_search_ops = {
 	.matches = help_search_matches
 };
 
-static void help_add_text(const char *s)
+static void help_add_line(int type, const char *s)
 {
 	struct help_entry *ent;
 	ent = xnew(struct help_entry, 1);
-	ent->type = HE_TEXT;
+	ent->type = type;
 	ent->text = s;
 	list_add_tail(&ent->node, &help_head);
+}
+
+static void help_add_text(const char *s)
+{
+	help_add_line(HE_TEXT, s);
+}
+
+static void help_add_section(const char *s)
+{
+	help_add_line(HE_SECTION, s);
 }
 
 static void help_add_defaults(void)
 {
 	struct cmus_opt *opt;
 
-	help_add_text("b2-player");
-	help_add_text("---------");
-	help_add_text("y                like (synced with the phone)");
-	help_add_text("a                add to the marked playlist (synced with the phone)");
-	help_add_text("H                show only liked / show all again");
-	help_add_text("u                update the library from the catalog now");
-	help_add_text("d                download to ~/Music");
-	help_add_text("X                delete from the bucket (asks first)");
-	help_add_text("K                tag with Picard (track, album or artist; Arch)");
-	help_add_text("R                continue what played last (phone, Mac or Arch)");
-	help_add_text("W p/m/a Enter    play on the phone, Mac or Arch (like Spotify Connect)");
-	help_add_text("O                assistant (cmus-b2-ask)");
-	help_add_text("T                add albums: torrent, YouTube Music (p listen, s stop), Tab Soulseek, then Picard");
-	help_add_text("0                bucket folders: arrows open/close, p play, X delete");
-	help_add_text("8 / 9            lyrics / downloads and torrents (a add, space seed, D remove)");
-	help_add_text("* 8 Enter        rate the selected albums 1-10");
-	help_add_text("S                release on rutracker (Arch)");
-	help_add_text(":filter rating>=8      albums rated 8 and up (rating=-1: unrated)");
-	help_add_text(":filter downloaded     tracks with a copy in ~/Music");
+	help_add_section("Playing");
+	help_add_text("c / x / v           pause or go on / play / stop");
+	help_add_text("z / b               previous / next track (Z / B: album)");
+	help_add_text("← / →               5 seconds back / forward (, / . a minute)");
+	help_add_text("- / +               volume");
+	help_add_text("s                   shuffle: off, tracks, albums");
+	help_add_text("r                   repeat: off, all (Ctrl+R: this track)");
+	help_add_text("m                   play on through: the library, this artist, this album");
+	help_add_text("R                   continue what played last (phone, Mac or Arch)");
+	help_add_text("W p/m/a Enter       play on the phone, Mac or Arch (like Spotify Connect)");
 	help_add_text("");
-	help_add_text("Keybindings");
-	help_add_text("-----------");
+	help_add_section("Library");
+	help_add_text("H                   only liked tracks / all again");
+	help_add_text("y                   like (synced with the phone)");
+	help_add_text("* 8 Enter           rate the selected albums 1-10");
+	help_add_text("d                   download to ~/Music");
+	help_add_text("X                   delete from the bucket (asks first)");
+	help_add_text("K                   tag with Picard: track, album or artist (Arch)");
+	help_add_text("u                   update from the catalog now");
+	help_add_text("i                   go to the playing track");
+	help_add_text("/ then n / N        search, next / previous match");
+	help_add_text(":filter rating>=8   albums rated 8 and up (rating=-1: unrated)");
+	help_add_text(":filter downloaded  tracks with a copy in ~/Music");
+	help_add_text(":filter             all tracks again");
+	help_add_text("");
+	help_add_section("Queue and playlists");
+	help_add_text("e / E               add to the end / start of the play queue");
+	help_add_text("a                   add to the playlist marked * (synced with the phone)");
+	help_add_text("Space in 3          choose the marked playlist");
+	help_add_text("p / P               move the marked tracks after / before the cursor");
+	help_add_text("D                   remove");
+	help_add_text("");
+	help_add_section("Views");
+	help_add_text("1 / 2               library by artist / all tracks");
+	help_add_text("3 / 4               playlists / play queue");
+	help_add_text("5 / 6               files / filters");
+	help_add_text("7                   this page (Enter changes a key or option)");
+	help_add_text("8                   lyrics");
+	help_add_text("9                   downloads and torrents (a add, Space seed, D remove)");
+	help_add_text("");
+	help_add_section("Windows");
+	help_add_text("O                   assistant");
+	help_add_text("T                   add albums: YouTube Music, Soulseek (Tab) or a torrent");
+	help_add_text("0                   folders of the bucket");
+	help_add_text("S                   release on rutracker (Arch)");
+	help_add_text("");
+	help_add_section("All keys");
 	bound_head = help_head.prev;
 	help_add_text("");
-	help_add_text("Unbound Commands");
-	help_add_text("----------------");
+	help_add_section("Commands without a key");
 	unbound_head = help_head.prev;
 	help_add_text("");
-	help_add_text("Options");
-	help_add_text("-------");
+	help_add_section("Options");
 
 	list_for_each_entry(opt, &option_head, node) {
 		struct help_entry *ent = xnew(struct help_entry, 1);

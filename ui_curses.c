@@ -319,6 +319,8 @@ enum {
 	TF_FOLLOW,
 	TF_SHUFFLE,
 	TF_PLAYLISTMODE,
+	TF_FILTER,
+	TF_QUEUE_LENGTH,
 	TF_BPM,
 	TF_PANEL,
 
@@ -382,6 +384,8 @@ static struct format_option track_fopts[NR_TFS + 1] = {
 	DEF_FO_STR('\0', "follow", 0),
 	DEF_FO_STR('\0', "shuffle", 0),
 	DEF_FO_STR('\0', "playlist_mode", 0),
+	DEF_FO_STR('\0', "filter", 0),
+	DEF_FO_INT('\0', "queue_length", 0),
 	DEF_FO_INT('\0', "bpm", 0),
 	DEF_FO_INT('\0', "panel", 0),
 	DEF_FO_END
@@ -649,6 +653,24 @@ static void fill_track_fopts_artist(struct artist *artist)
 	fopt_set_time(&track_fopts[TF_DURATION], get_artist_length(artist), 0);
 }
 
+/* the library filter in words, or NULL */
+static const char *filter_text(void)
+{
+	static GBUF(buf);
+
+	if (!lib_filter_str && !lib_live_filter)
+		return NULL;
+
+	gbuf_clear(&buf);
+	if (lib_filter_str && strcmp(lib_filter_str, "lastfm_loved") == 0)
+		gbuf_add_str(&buf, "♥ liked");
+	else if (lib_filter_str)
+		gbuf_addf(&buf, "filter: %s", lib_filter_str);
+	if (lib_live_filter)
+		gbuf_addf(&buf, "%sfilter: %s", buf.len ? " · " : "", lib_live_filter);
+	return buf.buffer;
+}
+
 const struct format_option *get_global_fopts(void)
 {
 	if (player_info.ti)
@@ -678,6 +700,8 @@ const struct format_option *get_global_fopts(void)
 	fopt_set_str(&track_fopts[TF_REPEAT], repeat_strs[repeat]);
 	fopt_set_str(&track_fopts[TF_SHUFFLE], shuffle_strs[shuffle]);
 	fopt_set_str(&track_fopts[TF_PLAYLISTMODE], aaa_mode_names[aaa_mode]);
+	fopt_set_str(&track_fopts[TF_FILTER], filter_text());
+	fopt_set_int(&track_fopts[TF_QUEUE_LENGTH], pq_editable.nr_tracks, !pq_editable.nr_tracks);
 
 	if (player_info.ti)
 		duration = player_info.ti->duration;
@@ -922,6 +946,21 @@ static void print_filter(struct window *win, int row, struct iter *iter)
 	dump_print_buffer(row + 1, 0);
 }
 
+/* a section header, drawn like the album headers of the library */
+static void print_section(int row, const char *text)
+{
+	int pos, left = win_w - 2;
+
+	bkgdset(pairs[CURSED_TRACKWIN_ALBUM]);
+	gbuf_add_ch(&print_buffer, ' ');
+	gbuf_add_ustr(&print_buffer, text, &left);
+	gbuf_add_ch(&print_buffer, ' ');
+	dump_print_buffer(row + 1, 0);
+	bkgdset(pairs[CURSED_SEPARATOR]);
+	for (pos = u_str_width(text) + 2; pos < win_w; pos++)
+		(void) mvaddch(row + 1, pos, ACS_HLINE);
+}
+
 static void print_help(struct window *win, int row, struct iter *iter)
 {
 	struct iter sel;
@@ -940,7 +979,13 @@ static void print_help(struct window *win, int row, struct iter *iter)
 		cursor_y = 1 + row;
 	}
 
+	if (!selected && e->type == HE_SECTION) {
+		print_section(row, e->text);
+		return;
+	}
+
 	switch (e->type) {
+	case HE_SECTION:
 	case HE_TEXT:
 		snprintf(buf, sizeof(buf), " %s", e->text);
 		break;
@@ -1004,7 +1049,9 @@ static void update_tree_window(void)
 
 	gbuf_add_str(&buf, "Library");
 	if (worker_has_job())
-		gbuf_addf(&buf, " - %d tracks", lib_editable.nr_tracks);
+		gbuf_addf(&buf, " · %d tracks", lib_editable.nr_tracks);
+	if (filter_text())
+		gbuf_addf(&buf, " · %s", filter_text());
 	update_window(lib_tree_win, tree_win_x, 0, tree_win_w + 1, buf.buffer, print_tree);
 }
 
@@ -1018,6 +1065,9 @@ static void update_track_window(void)
 	struct artist *artist;
 
 	const char *format_str = "Empty (use :add)";
+
+	if (filter_text())
+		format_str = "Nothing matches the filter (:filter shows all)";
 
 	if (window_get_sel(lib_tree_win, &iter)) {
 		if ((album = iter_to_album(&iter))) {
@@ -1068,7 +1118,7 @@ static void draw_separator(void)
 static void update_pl_list(struct window *win)
 {
 	if (pl_show_panel()) {
-		update_window(win, tree_win_x, 0, tree_win_w + 1, "Playlist", print_pl_list);
+		update_window(win, tree_win_x, 0, tree_win_w + 1, "Playlists", print_pl_list);
 		draw_separator();
 	}
 }
@@ -1118,8 +1168,6 @@ static const char *pretty_path(const char *path)
 	return buf.buffer;
 }
 
-static const char * const sorted_names[2] = { "", "sorted by " };
-
 static void update_editable_window(struct editable *e, const char *title, const char *filename)
 {
 	static GBUF(buf);
@@ -1132,20 +1180,22 @@ static void update_editable_window(struct editable *e, const char *title, const 
 			utf8_encode_to_buf(filename);
 			filename = conv_buffer;
 		}
-		gbuf_addf(&buf, "%s %.256s - %d tracks", title, pretty_path(filename), e->nr_tracks);
+		gbuf_addf(&buf, "%s %.256s", title, pretty_path(filename));
 	} else {
-		gbuf_addf(&buf, "%s - %d tracks", title, e->nr_tracks);
+		gbuf_add_str(&buf, title);
 	}
+	gbuf_addf(&buf, " · %d tracks", e->nr_tracks);
 
 	fopt_set_time(&track_fopts[TF_TOTAL], e->total_time, 0);
-	format_print(&buf, 0, " (%{total})", track_fopts);
+	format_print(&buf, 0, " · %{total}", track_fopts);
 
-	if (e->nr_marked) {
-		gbuf_addf(&buf, " (%d marked)", e->nr_marked);
-	}
-	gbuf_addf(&buf, " %s%s",
-			sorted_names[e->shared->sort_str[0] != 0],
-			e->shared->sort_str);
+	if (e->nr_marked)
+		gbuf_addf(&buf, " · %d marked", e->nr_marked);
+	/* the first key is enough: the others only order what it leaves equal */
+	if (e->shared->sort_str[0])
+		gbuf_addf(&buf, " · by %.*s", (int)strcspn(e->shared->sort_str, " "), e->shared->sort_str);
+	if (e == &lib_editable && filter_text())
+		gbuf_addf(&buf, " · %s", filter_text());
 
 	update_window(e->shared->win, 0, 0, win_w, buf.buffer, &print_editable);
 }
@@ -1159,7 +1209,7 @@ static void update_sorted_window(void)
 static void update_play_queue_window(void)
 {
 	current_track = NULL;
-	update_editable_window(&pq_editable, "Play Queue", NULL);
+	update_editable_window(&pq_editable, "Play queue", NULL);
 }
 
 static void update_browser_window(void)
@@ -1175,19 +1225,19 @@ static void update_browser_window(void)
 		utf8_encode_to_buf(browser_dir);
 		dirname = conv_buffer;
 	}
-	gbuf_add_str(&title, "Browser - ");
-	gbuf_add_str(&title, dirname);
+	gbuf_add_str(&title, "Files · ");
+	gbuf_add_str(&title, pretty_path(dirname));
 	update_window(browser_win, 0, 0, win_w, title.buffer, print_browser);
 }
 
 static void update_filters_window(void)
 {
-	update_window(filters_win, 0, 0, win_w, "Library Filters", print_filter);
+	update_window(filters_win, 0, 0, win_w, "Library filters", print_filter);
 }
 
 static void update_help_window(void)
 {
-	update_window(help_win, 0, 0, win_w, "Settings", print_help);
+	update_window(help_win, 0, 0, win_w, "Keys and settings", print_help);
 }
 
 static void print_lyrics(struct window *win, int row, struct iter *iter)
@@ -1236,20 +1286,10 @@ static void print_torrent(struct window *win, int row, struct iter *iter)
 		cursor_y = 1 + row;
 	}
 	if (!selected && !strcmp(l->id, "#")) {
-		/* a section header, drawn like the album headers of the library */
-		int pos, left = win_w - 2;
-
-		bkgdset(pairs[CURSED_TRACKWIN_ALBUM]);
-		gbuf_add_ch(&print_buffer, ' ');
-		gbuf_add_ustr(&print_buffer, l->text, &left);
-		gbuf_add_ch(&print_buffer, ' ');
-		dump_print_buffer(row + 1, 0);
-		bkgdset(pairs[CURSED_SEPARATOR]);
-		for (pos = u_str_width(l->text) + 2; pos < win_w; pos++)
-			(void) mvaddch(row + 1, pos, ACS_HLINE);
+		print_section(row, l->text);
 		return;
 	}
-	bkgdset(pairs[(1 << 2) | (selected << 1) | selected]);
+	bkgdset(pairs[(1 << 2) | (selected << 1)]);
 	gbuf_add_ch(&print_buffer, ' ');
 	format_str(&print_buffer, l->text, win_w - 2);
 	gbuf_add_ch(&print_buffer, ' ');
@@ -1288,11 +1328,9 @@ static void do_update_view(int full)
 		if (full || lib_track_win->changed)
 			update_track_window();
 		draw_separator();
-		update_filterline();
 		break;
 	case SORTED_VIEW:
 		update_sorted_window();
-		update_filterline();
 		break;
 	case PLAYLIST_VIEW:
 		update_pl_view(full);
@@ -1647,26 +1685,6 @@ void update_statusline(void)
 	curs_set(0);
 	do_update_statusline();
 	post_update();
-}
-
-void update_filterline(void)
-{
-	if (cur_view != TREE_VIEW && cur_view != SORTED_VIEW)
-		return;
-	if (lib_live_filter || lib_filter_str) {
-		static GBUF(buf);
-		gbuf_clear(&buf);
-		int w;
-		bkgdset(pairs[CURSED_STATUSLINE]);
-		if (lib_filter_str && strcmp(lib_filter_str, "lastfm_loved") == 0)
-			gbuf_add_str(&buf, "♥ liked");
-		else if (lib_filter_str)
-			gbuf_addf(&buf, "filter: %s", lib_filter_str);
-		if (lib_live_filter)
-			gbuf_addf(&buf, "%sfiltered: %s", buf.len ? "  " : "", lib_live_filter);
-		w = min_i(u_str_width(buf.buffer) + 2, win_w/2);
-		sprint(LINES-4, win_w-w, buf.buffer, w);
-	}
 }
 
 void info_msg(const char *format, ...)
@@ -2175,8 +2193,9 @@ static void update(void)
 	}
 
 	/* total time changed? */
+	needs_status_update += queue_needs_redraw();
 	if (cmus_queue_active()) {
-		needs_status_update += queue_needs_redraw();
+		/* the queue's time, checked above */
 	} else if (play_library) {
 		needs_status_update += lib_editable.shared->win->changed;
 		lib_editable.shared->win->changed = 0;

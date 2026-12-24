@@ -290,13 +290,33 @@ def prune(node, gone):
     node.size = sum(c.size for c in node.children.values())
 
 
-def pick(scr, title, files, fmt=size, ordered=False, play=None, at=None, enter="download marked", unit="files", keys=None,
+def colors():
+    """The colors of data/b2.theme for the windows: (title and hint bars, the cursor's row, marked rows)."""
+    curses.use_default_colors()
+    if curses.COLORS < 256:
+        return curses.A_BOLD, curses.A_REVERSE, curses.A_BOLD
+    for pair, fg, bg in ((1, 234, 255), (2, 234, 254), (3, 29, -1)):
+        curses.init_pair(pair, fg, bg)
+    return curses.color_pair(1), curses.color_pair(2), curses.color_pair(3)
+
+
+def typed(text, k):
+    """The text of an input line after the key k."""
+    if k in (curses.KEY_BACKSPACE, "\x7f", "\b"):
+        return text[:-1]
+    if k == "\x15":  # Ctrl+U
+        return ""
+    return text + k if isinstance(k, str) and k.isprintable() else text
+
+
+def pick(scr, title, files, fmt=size, ordered=False, play=None, at=None, enter="download", unit="files", keys=None,
          kind=None, marks=()):
-    """Tree of folders and files: arrows move and open folders, Space marks.
+    """Tree of folders and files: arrows move and open folders, Space marks, / finds a name, n the next one.
     Returns the indices of the marked files, or None. fmt shows the third field of files; ordered keeps
     the order of files instead of sorting by name. play(indices) plays files (a folder, or a file and
     the ones after it in its folder), play([]) stops; it returns what to show in the title. at is a path in the
-    tree to open and start on; enter names what Enter does and unit what the leaves are. keys maps more keys
+    tree to open and start on; enter names what Enter does (None: it opens a folder and plays a file) and unit
+    what the leaves are. keys maps more keys
     to (label, run): run(indices) gets the marked files, or the ones under the cursor, outside curses, and may
     return the indices of files that are gone, to drop from the tree. kind(name) gives
     a top folder's kind, such as its format, or None: f then cycles through showing only the folders of one kind.
@@ -330,48 +350,77 @@ def pick(scr, title, files, fmt=size, ordered=False, play=None, at=None, enter="
         kinds += sorted(counts, key=counts.get, reverse=True)
     shown = None
 
-    def visible(node):
+    def visible(node, closed=False):
+        """The rows under node, with closed also those in closed folders."""
         for c in node.children.values() if ordered else sorted(
                 node.children.values(), key=lambda c: (c.index is not None, c.name.casefold())):
             if shown and node is root and kind(c.name) != shown:
                 continue
             yield c
-            if c.open:
-                yield from visible(c)
+            if c.open or closed:
+                yield from visible(c, closed)
+
+    def find(node):
+        """The next node after node whose name has the text found last, with the folders above it opened."""
+        nodes = list(visible(root, True))
+        i = nodes.index(node) + 1 if node else 0
+        for c in nodes[i:] + nodes[:i]:
+            if found.casefold() in c.name.casefold():
+                up = c.parent
+                while up:
+                    up.open, up = True, up.parent
+                return c
+        return None
 
     curses.curs_set(0)
-    curses.use_default_colors()
+    curses.set_escdelay(25)  # Esc quits at once
+    bar, cursor, green = colors()
     scr.timeout(-1)  # the first screen's one-second refresh stays with the screen
     rows = list(visible(root))
     cur = rows.index(start) if start in rows else 0
     top = max(0, cur - 5)
-    playing = ""
+    playing = found = ""
+    finding = False  # typing after /
     while True:
         rows = list(visible(root))
         cur = max(0, min(cur, len(rows) - 1))
         h, w = scr.getmaxyx()
         page = h - 3
-        top = min(max(top, cur - page + 1), cur)
+        top = max(0, min(max(top, cur - page + 1), cur, len(rows) - page))
         marked = [f for f in root.files() if f.marked]
         scr.erase()
-        only = f"   only {shown} ({sum(c.parent is root for c in rows)})" if shown else ""
-        scr.addnstr(0, 0, f"{title}{only}   marked: {len(marked)} {unit}, {fmt(sum(f.size for f in marked))}   {playing}",
-                    w - 1, curses.A_BOLD)
+        only = f" · only {shown} ({sum(c.parent is root for c in rows)})" if shown else ""
+        chosen = f" · marked {len(marked)} {unit}, {fmt(sum(f.size for f in marked))}" if marked else ""
+        scr.addnstr(0, 0, f" {title}{only}{chosen}{' · ' + playing if playing else ''}".ljust(w), w - 1, bar | curses.A_BOLD)
         for y, node in enumerate(rows[top:top + page], 1):
             fl = node.files()
             box = "[x]" if all(f.marked for f in fl) else "[-]" if any(f.marked for f in fl) else "[ ]"
             name = node.name if node.index is not None else ("▾ " if node.open else "▸ ") + node.name + "/"
-            line = f"{box} {'  ' * node.depth}{name}"
+            line = f" {box} {'  ' * node.depth}{name}"
             sz = fmt(node.size)
             text = line[:max(0, w - len(sz) - 3)].ljust(w - len(sz) - 3) + " " + sz
-            scr.addnstr(y, 0, text, w - 1, curses.A_REVERSE if top + y - 1 == cur else 0)
+            scr.addnstr(y, 0, text, w - 1, cursor if top + y - 1 == cur else green if box != "[ ]" else 0)
         more = ("  p play  s stop" if play else "") + "".join(f"  {k} {label}" for k, (label, _) in (keys or {}).items())
         if len(kinds) > 2:
             more += f"  f show {kinds[(kinds.index(shown) + 1) % len(kinds)] or 'all'}"
-        scr.addnstr(h - 1, 0, f"↑↓ move  → open  ← close  Space mark  a all{more}  Enter {enter}  q quit", w - 1, curses.A_DIM)
+        hints = f" / {found}  (Enter done, then n next)" if finding else \
+            f" ←→ folder  Space mark  a all  / find{more}  Enter {enter or 'open or play'}  q quit"
+        scr.addnstr(h - 1, 0, hints.ljust(w), w - 1, bar)
         k = scr.get_wch()
         node = rows[cur] if rows else None
-        if k in (curses.KEY_UP, "k"):
+        if finding:
+            if k in ("\n", "\r", "\x1b", curses.KEY_ENTER):
+                finding = False
+                continue
+            found = typed(found, k)
+        if finding or k == "n" and found:
+            # while typing the row found so far stays if it still fits
+            hit = node if finding and node and found.casefold() in node.name.casefold() else find(node)
+            if hit:
+                cur = list(visible(root)).index(hit)
+        elif k == "/":
+            finding, found = True, ""
+        elif k in (curses.KEY_UP, "k"):
             cur -= 1
         elif k in (curses.KEY_DOWN, "j"):
             cur += 1
@@ -379,15 +428,19 @@ def pick(scr, title, files, fmt=size, ordered=False, play=None, at=None, enter="
             cur -= page
         elif k == curses.KEY_NPAGE:
             cur += page
-        elif k in (curses.KEY_RIGHT, "l") and node.index is None:
+        elif k in ("g", curses.KEY_HOME):
+            cur = 0
+        elif k in ("G", curses.KEY_END):
+            cur = len(rows) - 1
+        elif k in (curses.KEY_RIGHT, "l") and node and node.index is None:
             node.open = True
-        elif k in (curses.KEY_LEFT, "h"):
+        elif k in (curses.KEY_LEFT, "h") and node:
             if node.index is None and node.open:
                 node.open = False
             elif node.parent is not root:
                 node.parent.open = False
                 cur = rows.index(node.parent)
-        elif k == " ":
+        elif k == " " and node:
             fl = node.files()
             on = not all(f.marked for f in fl)
             for f in fl:
@@ -401,7 +454,9 @@ def pick(scr, title, files, fmt=size, ordered=False, play=None, at=None, enter="
             on = not all(f.marked for f in fl)
             for f in fl:
                 f.marked = on
-        elif k == "p" and play and node:
+        elif not enter and node and node.index is None and k in ("\n", "\r", curses.KEY_ENTER):
+            node.open = not node.open
+        elif play and node and (k == "p" or not enter and k in ("\n", "\r", curses.KEY_ENTER)):
             fl = node.files()
             if node.index is not None:  # this file and the ones after it
                 fl = node.parent.files()
@@ -417,7 +472,9 @@ def pick(scr, title, files, fmt=size, ordered=False, play=None, at=None, enter="
                 prune(root, set(gone))
             curses.reset_prog_mode()
             scr.clear()
-        elif k in ("\n", "\r", curses.KEY_ENTER):
-            return [f.index for f in marked]
-        elif k == "q":
+        elif k in ("\n", "\r", curses.KEY_ENTER) and enter:
+            if marked:
+                return [f.index for f in marked]
+            playing = "nothing is marked yet: Space marks"
+        elif k in ("q", "\x1b"):
             return None
