@@ -1631,7 +1631,8 @@ static void set_torrents_program(void *data, const char *buf)
 
 static void get_lastfm_loved_file(void *data, char *buf, size_t size)
 {
-	strscpy(buf, lastfm_loved_file, size);
+	if (lastfm_loved_file)
+		strscpy(buf, lastfm_loved_file, size);
 }
 
 static void set_lastfm_loved_file(void *data, const char *buf)
@@ -1656,7 +1657,8 @@ static void set_lastfm_loved_file(void *data, const char *buf)
 
 static void get_album_ratings_file(void *data, char *buf, size_t size)
 {
-	strscpy(buf, album_ratings_file, size);
+	if (album_ratings_file)
+		strscpy(buf, album_ratings_file, size);
 }
 
 static void set_album_ratings_file(void *data, const char *buf)
