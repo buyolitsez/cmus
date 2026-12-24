@@ -1463,6 +1463,8 @@ Special Keys:
 	    %{part}		@br
 	    %{subtitle}		@br
 	    %{media}		@br
+	    %{filter}		@br
+	    %{queue_length}	@br
 	%!
 		prior text is of lower importance and may be shortened if needed (use at most once)
 	%=

@@ -1065,8 +1065,8 @@ def main():
     key = key_of(playing[len("cue://"):].rsplit("/", 1)[0] if playing.startswith("cue://") else playing,
                  [bucket, option("download_dir")])
     marked = curses.wrapper(pick, "Release on rutracker", [(i, d, sizes[d]) for i, d in enumerate(albums)],
-                            at=album_of(key) if key else None, enter="release marked", unit="albums",
-                            keys={"t": ("tag in Picard", lambda marked: picard_albums(bucket, [paths[albums[i]] for i in marked]))})
+                            at=album_of(key) if key else None, enter="release", unit="albums",
+                            keys={"t": ("Picard", lambda marked: picard_albums(bucket, [paths[albums[i]] for i in marked]))})
     dirs = [albums[i] for i in marked or []]
     if not dirs:
         return
