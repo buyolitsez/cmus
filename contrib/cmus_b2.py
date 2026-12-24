@@ -68,6 +68,11 @@ def catalog_tracks():
                 yield path, path, t, al
 
 
+def in_library(folder):
+    """Whether folder, relative to the music library, is a plain path inside it."""
+    return not {"", ".", ".."} & set(folder.split("/"))
+
+
 def key_of(filename, roots):
     """The catalog key of a cmus file under one of roots (bucket_dir, download_dir), else None."""
     cue = filename.startswith("cue://")

@@ -60,7 +60,7 @@ import urllib.request
 import anthropic
 import libtorrent as lt
 
-from cmus_b2 import BANDS, JOBS, REMOTE, analyze, aucdtect, aucdtect_exe, aucdtect_verdict, clean_partial, cmus, jobs, \
+from cmus_b2 import BANDS, JOBS, REMOTE, analyze, aucdtect, aucdtect_exe, aucdtect_verdict, clean_partial, cmus, in_library, jobs, \
     load_env, lossy_cut, option, pick, picard, refresh, size
 
 AUDIO_EXT = {".flac", ".mp3", ".m4a", ".ogg", ".opus", ".wav", ".ape", ".wv", ".aac"}
@@ -220,6 +220,8 @@ def propose(messages):
             src, target, exists = x["source"], x["target"].strip("/"), x["exists"].strip("/")
             if exists or not target:
                 rows.append((src, None, "already in the library at " + exists if exists else x["why"]))
+            elif not in_library(target):
+                rows.append((src, None, f"not a folder of the library: {target}"))
             elif os.path.exists(os.path.join(music, target)):
                 taken.append(target)
             else:
