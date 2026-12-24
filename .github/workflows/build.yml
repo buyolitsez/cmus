@@ -11,7 +11,9 @@ jobs:
       - name: Dependencies
         run: brew install rclone
       - name: Test
-        run: python3 tests/rclone_refresh.py
+        run: |
+          python3 tests/rclone_refresh.py
+          python3 tests/album_folders.py
   build:
     name: Build
     strategy:
