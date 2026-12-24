@@ -889,7 +889,8 @@ def run_job(d):
 
 def serve(port):
     """--serve: adding albums from B2 Player, which reaches it over Tailscale (contrib/cmus-b2-phone.service):
-    a Soulseek search or a .torrent sent from the phone. Answers only Tailscale addresses and this machine, in JSON:
+    a Soulseek search or a .torrent sent from the phone. Answers only the Tailscale addresses in PHONE_IP
+    (~/.config/cmus-b2/env, separated by spaces), in JSON:
       POST /search {query}                 -> {search, results: [{name, user, folder, kind, queue, files: [{rel, size}]}]}
       POST /torrent {data}                 -> {torrent, name, files: [{index, path, size}]}, data is the .torrent in base64
       POST /plan {search, picks}           -> {plan, albums: [{name, target, note}]}, Claude's plan for the picked
@@ -899,12 +900,14 @@ def serve(port):
       POST /start {plan}                   -> {}: downloads and adds the albums in the background, as the window does
       GET /jobs                            -> {jobs: [{source, albums, status}]}, the downloads of the last hour
     """
-    import ipaddress
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     signal.signal(signal.SIGCHLD, signal.SIG_IGN)  # the background downloads end without waiting for them
-    tailnet = ipaddress.ip_network("100.64.0.0/10")
+    load_env()
+    phones = os.environ.get("PHONE_IP", "").split()
+    if not phones:
+        sys.exit("Set PHONE_IP in ~/.config/cmus-b2/env to the Tailscale address of the phone")
     searches, torrents, plans, lock = {}, {}, {}, threading.Lock()  # the last few of each
 
     def remember(store, value):
@@ -970,7 +973,7 @@ def serve(port):
 
     class Handler(BaseHTTPRequestHandler):
         def handle_one(self):
-            if not (ip := ipaddress.ip_address(self.client_address[0])).is_loopback and ip not in tailnet:
+            if self.client_address[0] not in phones or self.headers.get("Origin"):  # the app sends no Origin
                 return self.send_error(403)
             try:
                 n = int(self.headers.get("Content-Length") or 0)
