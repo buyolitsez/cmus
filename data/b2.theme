@@ -53,11 +53,18 @@ set color_error=160
 set color_info=29
 
 # rows like in the app: number, title, then download mark, heart for likes and duration on the right
-set format_trackwin= %02n. %t%= %{?downloaded?↓ }%{?lastfm_loved?♥ ?  }%d 
-set format_trackwin_va= %02n. %t · %a%= %{?downloaded?↓ }%{?lastfm_loved?♥ ?  }%d 
+set format_trackwin= %02n. %t%= %{?downloaded?↓ }%{?lastfm_loved?♥ ?  }%5d 
+set format_trackwin_va= %02n. %t · %a%= %{?downloaded?↓ }%{?lastfm_loved?♥ ?  }%5d 
 set format_trackwin_album= %l%{?rating? ★%{rating}}%= %y · %{duration} 
 set format_treewin=   %l%= %{?rating?★%{rating} · }%y 
-set format_playlist= %-24%a %t%= %l · %{?downloaded?↓ }%{?lastfm_loved?♥ ?  }%d 
-set format_playlist_va= %-24%A %t · %a%= %l · %{?downloaded?↓ }%{?lastfm_loved?♥ ?  }%d 
+set format_playlist= %-22%a %-43%t %l%= %{?downloaded?↓ }%{?lastfm_loved?♥ ?  }%5d 
+set format_playlist_va= %-22%a %-43%t %l%= %{?downloaded?↓ }%{?lastfm_loved?♥ ?  }%5d 
+set format_heading_album=%a · %l%{?rating? ★%{rating}}%=%{?y?%y · }%{duration}
+set format_heading_artist=%a%=%{duration}
+set format_heading_playlist=%{title}%=%{duration}
 set format_current= %t · %a%= %l %{?y?· %y }%{?lastfm_loved?♥ }
 set format_title=%t · %a
+
+# what plays and what comes after it, in words; a mode shows only when it is on
+set time_show_leading_zero=false
+set format_statusline= %{?status=">"?►?%{?status="|"?paused?stopped}} %{position}%{?duration? / %{duration}}   %{?repeat_current?repeats this track?%{?queue_length?queue %{queue_length}, then }%{?play_library?%{?play_sorted?sorted }%{?playlist_mode="all"?library?this %{playlist_mode}}?playlist}%{?shuffle="S"? · shuffle tracks}%{?shuffle="&"? · shuffle albums}%{?repeat="R"? · repeat}}%{?continue!="C"? · stops after this track}%{?play_library&filter? · %{filter}}%{?follow="F"? · cursor follows}%= %{?volume>=0?vol %{volume}%%} 
