@@ -113,6 +113,10 @@ systemctl --user enable --now rclone-b2music   # mounts b2music:buyolitsez-music
 contrib/cmus-b2                                # catalog and likes -> ~/.cache/cmus-b2, adds them to a running cmus
 ```
 
+The settings and keys below are in `contrib/cmus-b2.rc`, shared by the Mac and Arch: `source ~/projects/cmus-b2/contrib/cmus-b2.rc`
+in `~/.config/cmus/rc`, and after it only what that machine needs. A new key goes there, so both computers get it.
+Windows open with `contrib/cmus-b2-window` (footclient on Arch, iTerm on the Mac).
+
 Lyrics (view 8, synced LRC lines are highlighted): `:set lyrics_program=<repo>/contrib/cmus-b2-lyrics` and, with an
 existing autosave, `:bind common 8 view lyrics`. Bucket tracks use the lyrics `cmus-b2` saved from `lyrics/`, local
 files a `.lrc` next to them or the lyrics tag (needs `python-mutagen`). Without synced lyrics there, the track is

@@ -1,0 +1,40 @@
+# The cmus settings the Mac and Arch share. In ~/.config/cmus/rc of both, before what only that machine needs:
+#   source ~/projects/cmus-b2/contrib/cmus-b2.rc
+# Expects cmus-like, cmus-b2, cmus-b2-now, -download, -like, -lyrics, -rate, -seed and -window in ~/.local/bin.
+
+colorscheme b2
+
+set follow=true
+set resume=true
+set mouse=true
+set auto_expand_albums_follow=false
+fset rap=genre="Rap"
+
+# b2-player bucket
+set bucket_dir=~/b2music
+set download_dir=~/Music
+set lastfm_loved_file=~/.cache/cmus-b2/likes
+set album_ratings_file=~/.cache/cmus-b2/ratings
+set lyrics_program=~/.local/bin/cmus-b2-lyrics
+set torrents_program=~/.local/bin/cmus-b2-seed
+
+bind -f common y shell cmus-like
+bind -f common Y run cmus-b2-like --unlike
+bind -f common a win-add-p
+bind -f common d run cmus-b2-download
+bind -f common u shell cmus-b2
+bind -f common * push run cmus-b2-rate 
+bind -f common H filter lastfm_loved
+bind -f common R shell cmus-b2-now --resume
+bind -f common W push shell cmus-b2-now --to 
+
+bind -f common 0 shell cmus-b2-window cmus-b2-folders
+bind -f common O shell cmus-b2-window cmus-b2-ask
+bind -f common T shell cmus-b2-window --arch cmus-b2-add
+bind -f common X run cmus-b2-window cmus-b2-delete
+
+bind -f common 8 view lyrics
+bind -f common 9 view torrents
+bind -f torrents a torrent new
+bind -f torrents space torrent toggle
+bind -f torrents D torrent remove
