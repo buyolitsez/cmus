@@ -353,6 +353,90 @@ def dismiss(d):
     return True
 
 
+def question(d):
+    """The broken tags a running download asks about before it goes on (broken_tags of its albums), or None."""
+    try:
+        with open(os.path.join(d, "status"), encoding="utf-8") as f:
+            if os.path.exists(os.path.join(d, "answer")) or f.read().startswith(("done", "error", "stopped")):
+                return None
+        with open(os.path.join(d, "encoding.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return None
+
+
+def answer_question(d, fix):
+    """Answers the question of a download: whether to fix the tags."""
+    path = os.path.join(d, "answer")
+    with open(path + ".tmp", "w") as f:
+        f.write("fix" if fix else "keep")
+    os.replace(path + ".tmp", path)
+
+
+TAGS = {"title", "artist", "album", "albumartist", "genre"}  # the ones the catalog shows
+WORD = re.compile(r"(?:[^\W\d_]|[¨¯²³´¸¿×÷])+")  # with the signs that are Cyrillic letters in cp1251
+
+
+def repaired(text, short=False):
+    """text with its broken encoding undone (UTF-8 read as cp1251 or latin1, cp1251 read as latin1), or None if it
+    looks fine. short also takes words of one letter ("ß" for "Я"), for an album where others are broken."""
+    def raw(codec):  # bytes the codec does not define were kept as they are
+        try:
+            return b"".join(c.encode(codec, "ignore") or c.encode("latin1") for c in text)
+        except UnicodeEncodeError:
+            return b""
+
+    for codec in ("cp1252", "cp1251"):
+        data = raw(codec)
+        if not data.isascii():
+            try:
+                return data.decode("utf-8")
+            except UnicodeDecodeError:
+                pass
+    # Words of accented letters only: real ones have plain letters too ("Café")
+    odd = [w for w in WORD.findall(text) if not w.isascii()]
+    if odd and all(c >= "¨" for w in odd for c in w) and (short or max(map(len, odd)) > 1):
+        try:
+            return raw("cp1252").decode("cp1251") or None
+        except UnicodeDecodeError:
+            pass
+    return None
+
+
+def tags_of(folder):
+    """(mutagen file, tag, its values) for the TAGS of the audio files below folder."""
+    import mutagen  # here, as the other scripts do without it
+    for root, _, names in os.walk(folder):
+        for name in sorted(names):
+            try:
+                f = mutagen.File(os.path.join(root, name), easy=True)
+            except mutagen.MutagenError:
+                continue
+            for k, v in list(f.tags.items()) if f and f.tags else ():
+                if k.lower().replace(" ", "") in TAGS:
+                    yield f, k, [str(x) for x in v]
+
+
+def broken_tags(folder):
+    """The tags with a broken encoding: [{tag, old, new, files}], files being how many have it."""
+    values = {}
+    for _, k, v in tags_of(folder):
+        for x in v:
+            key = k.lower().replace(" ", ""), x
+            values[key] = values.get(key, 0) + 1
+    short = any(repaired(x) for _, x in values)
+    return [{"tag": tag, "old": x, "new": new, "files": n} for (tag, x), n in values.items() if (new := repaired(x, short))]
+
+
+def fix_tags(folder, broken):
+    """Writes the new values of broken (from broken_tags) to the files."""
+    new = {x["old"]: x["new"] for x in broken}
+    for f, k, v in tags_of(folder):
+        if any(x in new for x in v):
+            f[k] = [new.get(x, x) for x in v]
+            f.save()
+
+
 BANDS = 500  # Hz: the spectrum of a track is kept in bands this wide
 
 

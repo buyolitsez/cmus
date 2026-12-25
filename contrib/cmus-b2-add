@@ -13,6 +13,8 @@ folder has a CD ripper's log. The first time it asks for the Soulseek account an
 ~/.config/cmus-b2/slskd.env. A downloaded FLAC album that looks made from an MP3 (the spectrum
 cut sharply as MP3 encoders do) is not added; the status says why, and for the albums added
 what the check found (auCDtect too if installed) and the site in their tags.
+Tags with a broken encoding (Cyrillic shown as "Ïðèâåò" or "РџСЂРёРІРµС‚") are not changed without asking: the download
+waits, view 9 says so, a there shows what would change to what, and you fix them or keep them as they are.
 Shows the torrent's folders and files (or the albums found and their tracks) as a tree to mark what to download, asks
 Claude where each one goes in the music folder (next to the artist's albums if
 the artist is there, otherwise a new path in the same genre/artist/album
@@ -60,8 +62,9 @@ import urllib.request
 import anthropic
 import libtorrent as lt
 
-from cmus_b2 import BANDS, JOBS, REMOTE, analyze, aucdtect, aucdtect_exe, aucdtect_verdict, clean_partial, cmus, colors, \
-    in_library, jobs, load_env, lossy_cut, option, pick, picard, refresh, size, typed
+from cmus_b2 import BANDS, JOBS, REMOTE, analyze, answer_question, aucdtect, aucdtect_exe, aucdtect_verdict, broken_tags, \
+    clean_partial, cmus, colors, fix_tags, in_library, jobs, load_env, lossy_cut, option, pick, picard, question, refresh, \
+    size, typed
 
 AUDIO_EXT = {".flac", ".mp3", ".m4a", ".ogg", ".opus", ".wav", ".ape", ".wv", ".aac"}
 COVER_EXT = {".jpg", ".jpeg", ".png"}
@@ -78,6 +81,7 @@ p.add_argument("--remote", default=REMOTE, help="rclone path of the bucket")
 p.add_argument("--tools", default="~/projects/b2-player/tools", help="sync-music.sh and publish-catalog.sh")
 p.add_argument("--search", nargs=2, metavar=("WHERE", "QUERY"), help="search at once: Soulseek or YouTube Music")
 p.add_argument("--job", help=argparse.SUPPRESS)  # a background download started by the window
+p.add_argument("--review", metavar="JOB", help="show the broken tags a background download asks about and answer")
 p.add_argument("--serve", type=int, metavar="PORT", help="answer the Soulseek search of B2 Player on the phone")
 a = p.parse_args()
 music = os.path.expanduser(a.music)
@@ -781,6 +785,52 @@ def check_album(folder, remove=True):
     return problems, [f"{os.path.basename(folder)}: {', '.join(notes)}"] if notes else []
 
 
+def fix_encoding(d, targets):
+    """Finds tags with a broken encoding in the downloaded albums and waits for the answer whether to fix them (review,
+    or B2 Player). Returns whether it changed the files. Up to here the download can still be stopped."""
+    broken = [{"album": t, **x} for t in targets for x in broken_tags(os.path.join(d, "albums", t))]
+    if not broken:
+        return False
+    with open(os.path.join(d, "encoding.json.tmp"), "w", encoding="utf-8") as f:
+        json.dump(broken, f, ensure_ascii=False)
+    os.replace(os.path.join(d, "encoding.json.tmp"), os.path.join(d, "encoding.json"))
+    n = sum(x["files"] for x in broken)
+    say(f"broken encoding in {n} {'tag' if n == 1 else 'tags'}, fix it?")
+    text = f"Broken encoding in {', '.join(os.path.basename(t) for t in dict.fromkeys(x['album'] for x in broken))}"
+    cmus("-C", f"echo {text}: a in view 9 shows it")
+    if shutil.which("notify-send"):
+        subprocess.run(["notify-send", "-a", "cmus", text, f"{broken[0]['old']} → {broken[0]['new']}\nView 9 of cmus, a: fix it or leave it"])
+    while question(d):
+        time.sleep(1)
+    with open(os.path.join(d, "answer")) as f:
+        fix = f.read() == "fix"
+    if fix:
+        say("fixing the tags")
+        for t in targets:
+            fix_tags(os.path.join(d, "albums", t), [x for x in broken if x["album"] == t])
+    return fix
+
+
+def review(d):
+    """--review: what fix_encoding of the download found, old -> new, and the answer."""
+    broken = question(d)
+    if not broken:
+        ask("Already answered. Enter to close")
+        return
+    album = None
+    for x in broken:
+        if x["album"] != album:
+            album = x["album"]
+            print(f"\n{album}")
+        print(f"  {x['tag']}: {x['old']}\n    -> {x['new']}" + (f"  ({x['files']} files)" if x["files"] > 1 else ""))
+    with open(os.path.join(d, "job.json"), encoding="utf-8") as f:
+        if json.load(f)["source"] == "Torrent":
+            print("\nThe torrent does not seed the files that are changed.")
+    reply = ask("\nThe tags look broken. Enter: fix them, k: keep them as they are, q: decide later: ").lower()
+    if reply in ("", "k"):
+        answer_question(d, not reply)
+
+
 def discard(folder):
     """Removes an album that will not be added, and the folders above it that it leaves empty."""
     shutil.rmtree(folder, ignore_errors=True)
@@ -856,6 +906,7 @@ def run_job(d):
                 continue
             notes += ns
             plan[x["target"]] = x["target"]
+        fixed = fix_encoding(d, plan)
         signal.signal(signal.SIGTERM, signal.SIG_IGN)  # adding to the library is not stopped halfway
         open(os.path.join(d, "adding"), "w").close()
         job_made.clear()  # the albums stay from here, as they did before
@@ -869,7 +920,7 @@ def run_job(d):
                     shutil.move(os.path.join(d, "albums", target), os.path.join(music, target))
                 upload(plan, job["tag"])
             if torrent:
-                seed(d, torrent, incoming, [x for x in job["albums"] if x["target"] in plan])
+                seed(d, torrent, incoming, [x for x in job["albums"] if x["target"] in plan], fixed)
             remove_local(plan, job["local_copy"])
         if torrent:  # the files not picked or not added
             shutil.rmtree(incoming, ignore_errors=True)
@@ -894,7 +945,9 @@ def serve(port):
       POST /plan {torrent, picks}          -> the same for the picked files of the torrent (their indices)
       POST /plan {plan, feedback}          -> the plan again, changed as asked in words
       POST /start {plan}                   -> {}: downloads and adds the albums in the background, as the window does
-      GET /jobs                            -> {jobs: [{source, albums, status}]}, the downloads of the last hour
+      GET /jobs                            -> {jobs: [{id, source, albums, status, broken}]}, the downloads of the last hour;
+                                              broken: [{album, tag, old, new, files}] if it asks whether to fix these tags
+      POST /answer {job, fix}              -> {}: fixes the tags or leaves them, and the download goes on
     """
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -916,7 +969,14 @@ def serve(port):
 
     def answer(path, body):
         if path == "/jobs":
-            return {"jobs": [{"source": s, "albums": t, "status": st} for _, s, t, st in jobs()]}
+            return {"jobs": [{"id": os.path.basename(d.rstrip("/")), "source": s, "albums": t, "status": st, "broken": question(d)}
+                             for d, s, t, st in jobs()]}
+        if path == "/answer":
+            d = next((d for d, *_ in jobs() if os.path.basename(d.rstrip("/")) == body["job"] and question(d)), None)
+            if not d:
+                raise ValueError("Already answered")
+            answer_question(d, body["fix"])
+            return {}
         if path == "/search":
             if not os.path.exists(SLSKD_ENV):
                 raise RuntimeError("No Soulseek account yet: search Soulseek in cmus once (T, then Tab)")
@@ -1042,8 +1102,9 @@ def add_torrent(path):
     return True
 
 
-def seed(d, info, incoming, albums):
-    """Hands the torrent to cmus-b2-seed, which seeds the added albums' files from the bucket at their library paths."""
+def seed(d, info, incoming, albums, fixed):
+    """Hands the torrent to cmus-b2-seed, which seeds the added albums' files from the bucket at their library paths.
+    fixed: tags were changed, so it gets no resume data and checks which pieces still match."""
     fs, seed_map = info.layout(), {}
     for x in albums:
         for i in x["files"]:
@@ -1053,7 +1114,7 @@ def seed(d, info, incoming, albums):
         json.dump(seed_map, f, ensure_ascii=False)
     here = os.path.dirname(os.path.realpath(__file__))
     subprocess.run([os.path.join(here, "cmus-b2-seed"), "add", os.path.join(d, "job.torrent"), incoming + ".map",
-                    incoming + ".resume"], check=True)
+                    *([] if fixed else [incoming + ".resume"])], check=True)
     os.remove(incoming + ".map")
 
 
@@ -1079,6 +1140,8 @@ def upload(plan, tag=None):
 def main():
     if a.job:
         return run_job(a.job)
+    if a.review:
+        return review(a.review)
     if a.serve:
         return serve(a.serve)
     if a.torrent:

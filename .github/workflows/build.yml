@@ -16,6 +16,7 @@ jobs:
           python3 tests/album_folders.py
           python3 tests/phone_service.py
           python3 tests/slskd_filter.py
+          python3 tests/broken_encoding.py
   build:
     name: Build
     strategy:
