@@ -27,13 +27,15 @@ on here what the phone played or the other computer plays. The one that played b
 so nothing goes quiet. While this computer plays, the phone's play, pause, skips, seeks and edits of the queue act here.
 """
 import fcntl
+import hashlib
 import json
 import os
 import subprocess
 import sys
+import threading
 import time
 
-from cmus_b2 import OUT, REMOTE as BUCKET, b2_delete_version, b2_read, b2_write, catalog_tracks, cmus, edit, key_of, query
+from cmus_b2 import OUT, REMOTE as BUCKET, b2_delete_version, b2_read, b2_sha1, b2_write, catalog_tracks, cmus, edit, key_of, query
 
 NOW = "state/now-playing.json"
 REMOTE = f"{BUCKET}/{NOW}"
@@ -456,6 +458,24 @@ def remote_at(h, tracks):
     return None
 
 
+def watch_catalog():
+    """Has cmus-b2 load a new catalog within seconds, whether the other computer or the phone wrote it."""
+    while True:
+        time.sleep(5)
+        try:
+            sha1 = b2_sha1("catalog.json.gz")
+            with open(os.path.join(OUT, "catalog.json.gz"), "rb") as f:
+                fetched = sha1 == hashlib.sha1(f.read()).hexdigest()
+                st = os.fstat(f.fileno())
+            # the catalog in the library, as cmus-b2 notes it: the Mac's wrapper fetches a new one without loading it
+            with open(os.path.join(OUT, "library-catalog")) as f:
+                loaded = f.readline().strip() == str((st.st_size, st.st_mtime_ns))
+        except OSError:  # no network: asked again
+            continue
+        if sha1 and not (fetched and loaded):
+            subprocess.run([os.path.join(os.path.dirname(os.path.realpath(__file__)), "cmus-b2"), "--likes"])
+
+
 def watch():
     """While cmus runs. Not playing: what the phone plays, in the status line. The position moves on in cmus
     itself; the file is read again as the track ends there, and every 2 s for a pause, a skip or a queue sent here.
@@ -466,6 +486,7 @@ def watch():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         return 0  # one watcher is enough
+    threading.Thread(target=watch_catalog, daemon=True).start()
     tracks, ids, catalog_mtime, shown = {}, {}, None, None
     while (status := (q := query()).get("status")):
         asked = time.time()
