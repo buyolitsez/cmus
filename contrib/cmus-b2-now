@@ -473,7 +473,8 @@ def watch_catalog():
         except OSError:  # no network: asked again
             continue
         if sha1 and not (fetched and loaded):
-            subprocess.run([os.path.join(os.path.dirname(os.path.realpath(__file__)), "cmus-b2"), "--likes"])
+            if subprocess.run([os.path.join(os.path.dirname(os.path.realpath(__file__)), "cmus-b2"), "--likes"]).returncode:
+                time.sleep(60)
 
 
 def watch():

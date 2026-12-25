@@ -76,6 +76,12 @@ def stamp(path):
 fetches = {name: subprocess.Popen(["rclone", "copyto", f"{a.remote}/{name}", os.path.join(out, os.path.basename(name))],
                                   stderr=subprocess.DEVNULL if name == "state/ratings.json" else None)
            for name in ("catalog.json.gz", "state/likes.json", "state/ratings.json")}
+# not on a mirror, see below
+deleted = None if os.environ.get("CMUS_B2_MIRROR") == "1" else subprocess.Popen(
+    ["rclone", "cat", f"{a.remote}/state/deleted.tsv"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+listed = deleted.communicate()[0] if deleted else ""
+if deleted and deleted.returncode:
+    listed = ""
 failures = [name for name, f in fetches.items() if f.wait()]
 # there are no ratings until tools/sync-ratings.py of b2-player first runs
 if set(failures) - {"state/ratings.json"}:
@@ -101,15 +107,10 @@ if a.likes and not a.no_library and (catalog_stamp != built or stale):
         sys.exit(f"{mount} is not mounted: systemctl --user start rclone-b2music")
 
 
-def deleted():
-    r = subprocess.run(["rclone", "cat", f"{a.remote}/state/deleted.tsv"], capture_output=True, text=True)
-    return r.stdout if r.returncode == 0 else ""
-
-
 # the phone deletes from the bucket and the catalog and lists the paths here; their local copies go to the trash.
 # Only on the machine with the music source: a mirror (CMUS_B2_MIRROR=1, the Mac) that dropped the list
 # first would keep the source's copies, and sync-music.sh would upload them again.
-listed = "" if a.likes or os.environ.get("CMUS_B2_MIRROR") == "1" else deleted()
+# On every run, as the phone writes the list after the catalog, which may be loaded by then.
 if listed:
     music = os.path.expanduser(a.music)
     for path in listed.splitlines():
