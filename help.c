@@ -121,6 +121,14 @@ static void help_add_defaults(void)
 {
 	struct cmus_opt *opt;
 
+	help_add_section("New in December");
+	help_add_text("Y                   remove the like");
+	help_add_text("W p/m/a Enter       play on the phone, Mac or Arch");
+	help_add_text("H then m            only liked tracks: the library, this artist, this album");
+	help_add_text("0 then /            find a folder of the bucket (n: next, p: play, X: delete)");
+	help_add_text("8                   lyrics are looked up online too");
+	help_add_text("9 then D            stop a running download");
+	help_add_text("");
 	help_add_section("Playing");
 	help_add_text("c / x / v           pause or go on / play / stop");
 	help_add_text("z / b               previous / next track (Z / B: album)");
@@ -135,6 +143,7 @@ static void help_add_defaults(void)
 	help_add_section("Library");
 	help_add_text("H                   only liked tracks / all again");
 	help_add_text("y                   like (synced with the phone)");
+	help_add_text("Y                   remove the like");
 	help_add_text("* 8 Enter           rate the selected albums 1-10");
 	help_add_text("d                   download to ~/Music");
 	help_add_text("X                   delete from the bucket (asks first)");

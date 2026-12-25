@@ -180,8 +180,8 @@ and `set album_ratings_file=~/.cache/cmus-b2/ratings` (album ratings from `state
 `:bind common u shell <repo>/contrib/cmus-b2` makes `u` reload the library from the catalog now, with a message in
 cmus, instead of `:update-cache`, which reads the tags of every file over the mount and hangs cmus for hours.
 
-Likes sync both ways with the phone through `state/likes.json`. `:bind common K run cmus-b2-like` likes the selected
-tracks (or unlikes them if all are liked; `cmus-b2-like --like` only likes them); the change goes on top of the bucket
+Likes sync both ways with the phone through `state/likes.json`. `:bind common y run cmus-b2-like --like` likes the selected
+tracks, `:bind common Y run cmus-b2-like --unlike` removes the likes (without an option it switches them); the change goes on top of the bucket
 copy, so likes from the phone are kept.
 `contrib/cmus-b2-likes.timer` brings likes from the phone within a minute (`cmus-b2 --likes`, install as written in it).
 A catalog changed by the phone or the other computer is loaded within seconds while cmus runs: `cmus-b2-now --watch` asks
