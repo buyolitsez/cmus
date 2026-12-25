@@ -28,7 +28,7 @@ import os
 import subprocess
 import sys
 
-from cmus_b2 import edit, trash
+from cmus_b2 import edit, refresh, trash
 
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument("--remote", default="b2music:buyolitsez-music", help="rclone path of the bucket")
@@ -83,6 +83,9 @@ try:
     built_mtime = os.path.getmtime(built_file)
 except FileNotFoundError:
     built = built_pid = built_mtime = None
+if not a.likes and catalog_stamp != built and os.environ.get("CMUS_B2_MIRROR") == "1":
+    # `u` comes before the Mac's wrapper mounts the bucket again: without this cmus would list new files it cannot open
+    refresh("recursive=true")
 cmus_pids = subprocess.run(["pgrep", "-x", "cmus"], capture_output=True, text=True).stdout.split()
 # A cmus that started after the last load with a library saved before it (it crashed or was not running then)
 # misses what that load added, so it is loaded again.
