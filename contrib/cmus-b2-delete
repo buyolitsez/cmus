@@ -23,7 +23,7 @@ p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDes
 p.add_argument("files", nargs="+", help="files of the selected tracks, as cmus passes them")
 p.add_argument("--remote", default=REMOTE, help="rclone path of the bucket")
 a = p.parse_args()
-here = os.path.dirname(os.path.abspath(__file__))
+here = os.path.dirname(os.path.realpath(__file__))
 cache = OUT
 
 
