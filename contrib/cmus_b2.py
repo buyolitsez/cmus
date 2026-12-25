@@ -88,6 +88,22 @@ def b2_read(name, file_id=None, timeout=3):
                 raise
 
 
+def b2_sha1(name):
+    """The SHA-1 of a file of the bucket, without downloading it; None without a kept sign-in."""
+    for fresh in (False, True):
+        auth = b2_auth(fresh)
+        if not auth:
+            return None
+        req = urllib.request.Request(f"{auth['url']}/file/{REMOTE.split(':', 1)[1]}/{urllib.parse.quote(name)}",
+                                     method="HEAD", headers={"Authorization": auth["token"]})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.headers["x-bz-content-sha1"]
+        except urllib.error.HTTPError as e:
+            if e.code != 401 or fresh:
+                raise
+
+
 def b2_write(name, data, timeout=3):
     """Writes a file with the kept sign-in and upload URL and returns its file id, None without a sign-in.
     A refused upload URL (expired, or the pod busy) is asked for anew."""
@@ -158,8 +174,10 @@ def edit(name, change, remote=REMOTE):
 
 
 def refresh(*args):
-    """Lists directories of the bucket mount again, which keeps its listings a year (see rclone-b2music.service)."""
-    subprocess.run(["rclone", "rc", "--unix-socket", RCLONE_SOCKET, "vfs/refresh", *args], capture_output=True)
+    """Lists directories of the bucket mount again, which keeps its listings a year (see rclone-b2music.service);
+    returns whether it did."""
+    r = subprocess.run(["rclone", "rc", "--unix-socket", RCLONE_SOCKET, "vfs/refresh", *args], capture_output=True, text=True)
+    return r.returncode == 0 and set(json.loads(r.stdout)["result"].values()) == {"OK"}
 
 
 def query():

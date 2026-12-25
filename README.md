@@ -184,6 +184,8 @@ Likes sync both ways with the phone through `state/likes.json`. `:bind common K 
 tracks (or unlikes them if all are liked; `cmus-b2-like --like` only likes them); the change goes on top of the bucket
 copy, so likes from the phone are kept.
 `contrib/cmus-b2-likes.timer` brings likes from the phone within a minute (`cmus-b2 --likes`, install as written in it).
+A catalog changed by the phone or the other computer is loaded within seconds while cmus runs: `cmus-b2-now --watch` asks
+the bucket for its SHA-1 every 5 s.
 
 Album ratings 1-10 come from the listening diary through `state/ratings.json` (see b2-player's `tools/sync-ratings.py`)
 and show as ★ in the `b2` theme. `:bind common * push run cmus-b2-rate ` lets `*`, a number and Enter rate the albums of the selected tracks
