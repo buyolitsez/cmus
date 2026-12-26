@@ -1,6 +1,7 @@
 """Helpers shared by the cmus-b2-* scripts: cmus-remote, the bucket and the catalog as contrib/cmus-b2 adds it."""
 import base64
 import curses
+import difflib
 import glob
 import gzip
 import hashlib
@@ -13,9 +14,11 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 
 REMOTE = "b2music:buyolitsez-music"
 OUT = os.path.expanduser("~/.cache/cmus-b2")
@@ -259,9 +262,15 @@ def trash(path):
 
 
 def picard(paths):
-    """Open paths (files or folders) in a new MusicBrainz Picard window and wait until it is closed."""
+    """Open paths (files or folders) in a new MusicBrainz Picard window and wait until it is closed. Returns whether
+    it opened. Over ssh the window opens on the screen of this computer."""
     print("Picard is open: save the tags there (Ctrl+S) and close it to go on.")
-    subprocess.run(["picard", "--stand-alone-instance", *paths], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    env = dict(os.environ)
+    if sys.platform != "darwin" and not {"DISPLAY", "WAYLAND_DISPLAY"} & env.keys():
+        session = subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True, text=True).stdout
+        env.update(x.split("=", 1) for x in session.splitlines() if x.startswith(("DISPLAY=", "WAYLAND_DISPLAY=", "XAUTHORITY=")))
+    return subprocess.run(["picard", "--stand-alone-instance", *paths], env=env, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL).returncode == 0
 
 
 def load_env():
@@ -354,22 +363,23 @@ def dismiss(d):
 
 
 def question(d):
-    """The broken tags a running download asks about before it goes on (broken_tags of its albums), or None."""
+    """What a running download asks about its tags before it goes on: (what wrong_tags found to replace, its notes),
+    or None if it asks nothing."""
     try:
         with open(os.path.join(d, "status"), encoding="utf-8") as f:
             if os.path.exists(os.path.join(d, "answer")) or f.read().startswith(("done", "error", "stopped")):
                 return None
-        with open(os.path.join(d, "encoding.json"), encoding="utf-8") as f:
+        with open(os.path.join(d, "tags.json"), encoding="utf-8") as f:
             return json.load(f)
     except FileNotFoundError:
         return None
 
 
-def answer_question(d, fix):
-    """Answers the question of a download: whether to fix the tags."""
+def answer_question(d, answer):
+    """Answers the question of a download about its tags: fix, picard or keep."""
     path = os.path.join(d, "answer")
     with open(path + ".tmp", "w") as f:
-        f.write("fix" if fix else "keep")
+        f.write(answer)
     os.replace(path + ".tmp", path)
 
 
@@ -403,37 +413,172 @@ def repaired(text, short=False):
     return None
 
 
+def lookalikes(text):
+    """text with the Latin letters of its Cyrillic words made Cyrillic ("Cказки" with a Latin C)."""
+    def cyrillic(m):
+        w = m[0]
+        latin = [c for c in w if c.isascii()]
+        return w.translate(LOOKALIKE) if 0 < len(latin) < len(w) / 2 and all(ord(c) in LOOKALIKE for c in latin) else w
+    return re.sub(r"[A-Za-zЀ-ӿ]{3,}", cyrillic, text)
+
+
+LOOKALIKE = str.maketrans("ABCEHKMOPTXaceopxy", "АВСЕНКМОРТХасеорху")
+
+
+JOINT = re.compile(r"[,&/;+·]|\b(and|и|with|feat|ft|x|х)\b", re.I)  # in a credit of several artists
+
+
+def name_key(name):
+    """The same for the spellings of one name: "The Beach Boys" and "Beach Boys, The", "Егор Летов" and "Летов Егор"."""
+    s = re.sub(r"[\u0300-\u036f]", "", unicodedata.normalize("NFKD", name.casefold()))
+    s = re.sub(r"^the\s+(?=\S)|,\s*the$|['’`´]", "", s)
+    words = re.findall(r"\w+", re.sub(r"\b(and|и)\b", "", s))
+    return " ".join(sorted(words) if len(words) == 2 and not JOINT.search(s) else words) or name.casefold()
+
+
+def misspelled(key, others):
+    """The key in others that key is a misspelling of ("red hot chilli peppers"), or None."""
+    if len(key) < 8 or JOINT.search(key):
+        return None
+    near = [x for x in difflib.get_close_matches(key, others, 2, 0.9) if x != key and len(x) >= 8]
+    # "Vol. 1" and "Vol. 2" are not
+    return next((x for x in near if re.findall(r"\d+", x) == re.findall(r"\d+", key)), None)
+
+
+YEAR = r"(?:19|20)\d\d"
+# In brackets at the end of an album's name: the format, the year, the label or catalogue number of the release
+RELEASE = re.compile(rf"\b(flac|mp3|alac|ape|wav|lossless|web|cd-?r|cd-?rip|sacd|dsd|vinyl|lp-?rip|hi-?res|\d{{3}}\s?kbps|"
+                     rf"\d\d[- ]?bit|khz|remaster(ed)?|records|recordings)\b|^(320|v0|cd)$|^{YEAR}\b", re.I)
+CATALOGUE = re.compile(r"[A-Z]{2,}[ -]?[A-Z]*[ -]?\d{2,}[\d -]*")
+VERSION = re.compile(r"\b(live|mix|mixes|version|demos?|sessions?|tour|edition|deluxe|expanded|bonus|концерт)\b", re.I)
+DISC = re.compile(r"\b(cd|disc|disk|диск)\s*\.?\s*\d{1,2}\b", re.I)
+
+
+def album_name(name, artist="", folder=""):
+    """name of an album without what belongs to its other tags: "1987 - ", its artist in front, "[FLAC]", "(2009
+    Remastered)", "[2008, Label CD 005]" at the end; "CD 1" too if folder, the one its files are in, says it."""
+    s = re.sub(rf"^(?:[-–—]\s+|[\[(]{YEAR}[\])]\s*[-–—.]?\s*|{YEAR}(?:[.-]\d\d){{0,2}}\s*[-–—.]\s+)(?=\w)", "", name)
+    if artist and s.casefold().startswith(artist.casefold()) and (m := re.match(r"\s+[-–—]\s+(?=\w)", s[len(artist):])):
+        s = s[len(artist) + m.end():]
+    while True:
+        m = re.search(r"\s*[-–—]?\s*[\[({]([^\[\](){}]*)[\])}]$", s)
+        if not (m and m.start() and not VERSION.search(m[1]) and (RELEASE.search(m[1]) or CATALOGUE.fullmatch(m[1]))):
+            break
+        s = s[:m.start()]
+    s = re.sub(r"(\s+[-–—]?\s*(flac|mp3|\d{3}\s?kbps))+$", "", s, flags=re.I)
+    if DISC.search(folder):
+        s = re.sub(rf"\s*[-–—,:]?\s*[\[(]?{DISC.pattern}[\])]?$", "", s, flags=re.I) or s
+    return s
+
+
+def wrong_tags(tracks, library):
+    """Tags of downloaded albums that would look wrong in the library. tracks: (album, folder, {tag: values}) of each
+    file, where the values of a tag of TAGS may be missing; library: how many albums there an artist has.
+    Returns the ones with a better value, [{album, tag, old, new, files}], old being empty for a missing tag, and
+    notes on the rest, which only Picard or a person can fill in."""
+    albums = {}
+    for album, folder, tags in tracks:
+        albums.setdefault(album, []).append((folder, tags))
+    new = {}  # (album, tag, value) -> what it should be
+
+    def fixed(album, tag, x):
+        return new.get((album, tag, x), x)
+
+    for album, files in albums.items():
+        values = [(tag, x) for _, tags in files for tag, xs in tags.items() for x in xs]
+        short = any(repaired(x) for _, x in values)
+        for tag, x in values:
+            new[album, tag, x] = lookalikes(repaired(x, short) or x)
+
+    # One spelling of an artist: the library's, else that of most files. The catalog evens out capitals by itself.
+    names = {}
+    for album, files in albums.items():
+        for _, tags in files:
+            for x in {fixed(album, tag, x) for tag in ("artist", "albumartist") for x in tags.get(tag, ())}:
+                names.setdefault(name_key(x), Counter())[x] += 1
+    known = {}
+    for x, n in library.items():
+        known.setdefault(name_key(x), Counter())[x] += n
+    best = {k: max(c, key=lambda x: (c[x], not x.casefold().endswith(", the"))) for k, c in {**names, **known}.items()}
+    for k in names.keys() - known.keys():
+        n = sum(names[k].values())
+        if near := misspelled(k, [x for x in best if x in known or sum(names[x].values()) > n]):
+            best[k] = best[near]
+    for (album, tag, x), y in new.items():
+        if tag in ("artist", "albumartist") and best[name_key(y)].casefold() != y.casefold():
+            new[album, tag, x] = best[name_key(y)]
+
+    notes, added = [], []
+    for album, files in albums.items():
+        titles = {}
+        for folder, tags in files:
+            artist = next((fixed(album, tag, tags[tag][0]) for tag in ("albumartist", "artist") if tags.get(tag)), "")
+            for x in tags.get("album", ()):
+                new[album, "album", x] = y = album_name(fixed(album, "album", x), artist, os.path.basename(folder))
+                titles.setdefault(name_key(y), Counter())[y] += 1
+        for tags in (tags for _, tags in files):  # else spellings of one name in a folder are two albums
+            for x in tags.get("album", ()):
+                new[album, "album", x] = titles[name_key(new[album, "album", x])].most_common(1)[0][0]
+        for tag in ("title", "album", "artist"):
+            n = sum(not tags.get(tag) and not (tag == "artist" and tags.get("albumartist")) for _, tags in files)
+            if n:
+                notes.append(f"{os.path.basename(album)}: no {tag} in {n} {'file' if n == 1 else 'files'}")
+        # make_catalog.py calls an album of more than two track artists Various Artists unless it has an album artist
+        artists = [fixed(album, "artist", tags["artist"][0]) for _, tags in files if tags.get("artist")]
+        if len(set(artists)) > 2 and not any(tags.get("albumartist") for _, tags in files):
+            main, n = Counter(artists).most_common(1)[0]
+            if n > len(files) / 2:
+                added.append({"album": album, "tag": "albumartist", "old": "", "new": main, "files": len(files)})
+    count = Counter((album, tag, x) for album, files in albums.items() for _, tags in files for tag, xs in tags.items() for x in xs)
+    return [{"album": album, "tag": tag, "old": x, "new": y, "files": count[album, tag, x]}
+            for (album, tag, x), y in new.items() if x != y] + added, notes
+
+
+def summary(wrong):
+    """wrong of wrong_tags to show: a change that several tags or albums need is one line."""
+    same = {}
+    for x in wrong:
+        same.setdefault((x["old"], x["new"]), []).append(x)
+    rows = []
+    for (old, new), xs in same.items():
+        files = {}
+        for x in xs:
+            files[x["album"]] = max(files.get(x["album"], 0), x["files"])
+        rows.append({"album": next(iter(files)) if len(files) == 1 else f"In {len(files)} albums", "old": old, "new": new,
+                     "tag": ", ".join(sorted({x["tag"].replace("albumartist", "album artist") for x in xs})),
+                     "files": sum(files.values())})
+    return sorted(rows, key=lambda x: "/" in x["album"])  # stable: the albums stay in order
+
+
 def tags_of(folder):
-    """(mutagen file, tag, its values) for the TAGS of the audio files below folder."""
+    """(path, mutagen file, {tag: (its name in the file, values)}) for the TAGS of the audio files below folder. A CUE
+    image is left out: its tracks get their tags from the .cue."""
     import mutagen  # here, as the other scripts do without it
     for root, _, names in os.walk(folder):
+        files = []
         for name in sorted(names):
             try:
                 f = mutagen.File(os.path.join(root, name), easy=True)
             except mutagen.MutagenError:
                 continue
-            for k, v in list(f.tags.items()) if f and f.tags else ():
-                if k.lower().replace(" ", "") in TAGS:
-                    yield f, k, [str(x) for x in v]
+            if f is not None:
+                files.append((os.path.join(root, name), f))
+        if len(files) == 1 and any(n.lower().endswith(".cue") for n in names):
+            continue
+        for path, f in files:
+            yield path, f, {k.lower().replace(" ", ""): (k, [str(x) for x in v if str(x).strip()])
+                            for k, v in (f.tags or {}).items() if k.lower().replace(" ", "") in TAGS}
 
 
-def broken_tags(folder):
-    """The tags with a broken encoding: [{tag, old, new, files}], files being how many have it."""
-    values = {}
-    for _, k, v in tags_of(folder):
-        for x in v:
-            key = k.lower().replace(" ", ""), x
-            values[key] = values.get(key, 0) + 1
-    short = any(repaired(x) for _, x in values)
-    return [{"tag": tag, "old": x, "new": new, "files": n} for (tag, x), n in values.items() if (new := repaired(x, short))]
-
-
-def fix_tags(folder, broken):
-    """Writes the new values of broken (from broken_tags) to the files."""
-    new = {x["old"]: x["new"] for x in broken}
-    for f, k, v in tags_of(folder):
-        if any(x in new for x in v):
-            f[k] = [new.get(x, x) for x in v]
+def fix_tags(folder, wrong):
+    """Writes the new values of wrong (from wrong_tags, of the album in folder) to its files."""
+    new = {(x["tag"], x["old"]): x["new"] for x in wrong}
+    for _, f, tags in tags_of(folder):
+        changed = {k: [new.get((tag, x), x) for x in v] for tag, (k, v) in tags.items() if any((tag, x) in new for x in v)}
+        changed |= {tag: [y] for (tag, x), y in new.items() if not x and not tags.get(tag, ("", []))[1]}
+        if changed:
+            for k, v in changed.items():
+                f[k] = v
             f.save()
 
 
