@@ -11,8 +11,8 @@ search to Soulseek (through slskd, contrib/slskd.service): the folders found,
 FLAC first, then the peers with a free slot; "log" after the format means the
 folder has a CD ripper's log. The first time it asks for the Soulseek account and keeps it in
 ~/.config/cmus-b2/slskd.env. A downloaded FLAC album that looks made from an MP3 (the spectrum
-cut sharply as MP3 encoders do) is not added; the status says why, and for the albums added
-what the check found (auCDtect too if installed) and the site in their tags.
+cut sharply as MP3 encoders do) is not added; the status says why, and for the albums added whether the quality is
+fine. What the check found (auCDtect too if installed) and the site in the tags are in the download's log.
 Before the upload it looks for tags that would be wrong in the library: a broken encoding (Cyrillic shown as "Ïðèâåò" or
 "РџСЂРёРІРµС‚"), an artist spelled another way than in the library or in the other albums ("Beach Boys, The"), a year, format
 or label in an album's name, an album whose files name it differently, missing tags. Nothing is changed without asking: the
@@ -113,6 +113,11 @@ def say(text):
             f.write(text.strip())
         os.replace(job_status + ".tmp", job_status)
     print(f"\r\x1b[K{text}", end="", flush=True)  # clears what a longer line left
+
+
+def say_progress(done, total, rate, waiting):
+    """Progress of a download in bytes; waiting says what it waits for while nothing comes."""
+    say(f"downloading {done * 100 // max(1, total)}% of {size(total)}  ·  " + (f"{rate / 2**20:.1f} MB/s" if rate else waiting))
 
 
 def filling(*paths):
@@ -271,7 +276,8 @@ def download(info, files, save_path, resume):
     h = ses.add_torrent(params)
     while True:
         s = h.status()
-        say(f"{s.progress * 100:5.1f}%  {s.download_rate / 2**20:5.1f} MB/s  peers {s.num_peers}")
+        say_progress(s.total_wanted_done, s.total_wanted, s.download_payload_rate,
+                     "waiting for peers to send" if s.num_peers else "looking for peers")
         if s.is_finished:
             break
         time.sleep(1)
@@ -385,7 +391,7 @@ def yt_download(al, tracks, folder):
     os.makedirs(folder, exist_ok=True)
     artists = ", ".join(x["name"] for x in al.get("artists") or [])
     for n, t in enumerate(tracks, 1):
-        say(f"[{n}/{len(tracks)}] {t['title']}")
+        say(f"downloading track {n} of {len(tracks)}  ·  {t['title']}")
         print()
         base = os.path.join(folder, track_file(t))
         subprocess.run(["yt-dlp", "-q", "--progress", "--no-playlist", "-f", "bestaudio", "-x", "-o", base + ".%(ext)s",
@@ -634,13 +640,11 @@ def slsk_download(user, files, folder):
             if again := [f for f in again if f["filename"] not in failed]:
                 enqueue(again)
         except OSError:  # slskd restarts
-            say("waiting for slskd")
+            say("waiting for Soulseek to start again")
             continue
         ts = latest.values()
-        queued = sum("Queued" in t["state"] for t in ts)
         rate = sum(t["averageSpeed"] for t in ts if "InProgress" in t["state"])
-        say(f"{len(ok) + len(failed)}/{len(files)} files  {size(sum(t['bytesTransferred'] for t in ts))} of {size(total)}"
-            f"  {rate / 2**20:.1f} MB/s" + (f"  queued {queued}" if queued else ""))
+        say_progress(sum(t["bytesTransferred"] for t in ts), total, rate, f"waiting in the queue of {user}")
     print()
     if os.path.isdir(staged):
         os.makedirs(os.path.dirname(folder), exist_ok=True)
@@ -721,10 +725,15 @@ def source_tag(path):
     return url[1] if url else " ".join(text.split())[:40]
 
 
+QUALITY_FINE, QUALITY_DOUBT = "quality is fine", "some tracks may be made from an MP3"
+
+
 def flac_check(flacs):
-    """Whether FLAC files are what they seem: (problem, note). The problem says why they look made from an MP3
+    """Whether FLAC files are what they seem: (problem, quality). The problem says that they look made from an MP3
     (the spectrum of most tracks falls sharply at 14-19 kHz, as an MP3 encoder cuts it, see lossy_cut), else "".
-    Not higher up: there a CD's own filter falls as sharply (Loveless, a CD rip with a log, at 20.5 kHz). The note is the check in short, with auCDtect's verdict on one track if it is installed."""
+    Not higher up: there a CD's own filter falls as sharply (Loveless, a CD rip with a log, at 20.5 kHz).
+    The quality is what to say of an album without the problem: fine, or a doubt if a few tracks are cut or auCDtect,
+    if it is installed, takes the most cut one for lossy. The log gets the numbers."""
     def cut(path):
         st = json.loads(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
                                         "stream=sample_rate,channels", "-of", "json", path],
@@ -732,25 +741,24 @@ def flac_check(flacs):
         bands = (analyze(path, int(st["sample_rate"]), st["channels"])[1] or {}).get("bands", [])
         return lossy_cut(bands[:19500 // BANDS])
 
-    say(f"checking the spectrum of {len(flacs)} files")
     with concurrent.futures.ThreadPoolExecutor(4) as pool:  # each decodes in its own ffmpeg
         cuts = list(pool.map(cut, flacs))
     cut = [c for c in cuts if c[0] >= 9]
-    note = f"cut at {max(cut)[1] / 1000:g} kHz on {len(cut)}/{len(flacs)} tracks" if cut else "spectrum fine"
+    print(f"\nSpectrum: cut at {max(cut)[1] / 1000:g} kHz on {len(cut)}/{len(flacs)} tracks" if cut else "\nSpectrum: fine")
+    verdict = ""
     if exe := aucdtect_exe():
-        say("checking with auCDtect")
         verdict = aucdtect_verdict(aucdtect(flacs[max(range(len(flacs)), key=lambda i: cuts[i][0])], exe))  # the most cut
-        note += f", auCDtect {verdict or 'gave no verdict'}"
-    print()
-    return (f"looks made from an MP3 ({note})" if len(cut) * 2 >= len(flacs) else ""), note
+        print(f"auCDtect: {verdict or 'no verdict'}")
+    return ("looks made from an MP3" if len(cut) * 2 >= len(flacs) else "",
+            QUALITY_DOUBT if cut or verdict.startswith("MPEG") else QUALITY_FINE)
 
 
 def check_album(folder, remove=True):
     """Checks downloaded files before they go to the bucket: removes what is neither audio nor a cover, and
-    returns (problems, notes). Problems (audio that is not what its extension says, broken FLAC or FLAC made
-    from an MP3) mean the album should not be added; the notes say what is known of the source: the FLAC check
-    the site in the tags and a rip log."""
-    problems, flacs, audio, logs = [], [], [], False
+    returns (problems, quality). Problems (audio that is not what its extension says, broken FLAC or FLAC made
+    from an MP3) mean the album should not be added; the quality is that of flac_check, "" without FLAC. What the
+    source left (the site in the tags, a rip log) goes to the log."""
+    problems, quality, flacs, audio, logs = [], "", [], [], False
     for root, _, files in os.walk(folder):
         for name in files:
             path = os.path.join(root, name)
@@ -773,20 +781,20 @@ def check_album(folder, remove=True):
             ["nice", "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", path, "-f", "null", "-"]
         return subprocess.run(test, capture_output=True).returncode != 0
 
-    say(f"checking {len(flacs)} FLAC files")
+    say("checking the quality")
     with concurrent.futures.ThreadPoolExecutor(4) as pool:  # 4 at a time: arch overheats on all its cores
         problems += [f"{os.path.relpath(path, folder)}: broken FLAC"
                      for path, bad in zip(sorted(flacs), pool.map(broken, sorted(flacs))) if bad]
-    notes = ["rip log"] if logs else []
     if flacs:
-        problem, note = flac_check(sorted(flacs))
+        problem, quality = flac_check(sorted(flacs))
         problems += [problem] if problem else []
-        notes.append(note)
+    if logs:
+        print("Has a rip log")
     if audio and (src := source_tag(min(audio))):
-        notes.append(f"tags: {src}")
+        print(f"Source in the tags: {src}")
     for p in problems:
         print(p)
-    return problems, [f"{os.path.basename(folder)}: {', '.join(notes)}"] if notes else []
+    return problems, quality
 
 
 def check_tags(d, targets, tag):
@@ -893,8 +901,12 @@ def run_job(d):
                 pass
         sys.exit("stopped")
     signal.signal(signal.SIGTERM, stop)
+
+    def attend(x, text):  # what the status says at the end of an album that is not simply added
+        attention.append(text if len(job["albums"]) == 1 else f"{os.path.basename(x['target'])}: {text}")
+
     try:
-        plan, skipped, notes = {}, [], []
+        plan, attention, quality = {}, [], ""
         torrent = lt.torrent_info(os.path.join(d, "job.torrent")) if job["source"] == "Torrent" else None
         if torrent:
             incoming = os.path.join(cache, "incoming", str(torrent.info_hashes().get_best()))
@@ -923,10 +935,10 @@ def run_job(d):
                 if failed:
                     print("\nNot downloaded:\n  " + "\n  ".join(failed))
                     discard(folder)
-                    skipped.append(f"{os.path.basename(x['target'])} ({len(failed)} files did not download"
-                                   + (f": {reason}" if reason else "") + ")")
+                    attend(x, f"not added, {len(failed)} of {len(x['files'])} files did not download"
+                              + (f" ({reason})" if reason else ""))
                     continue
-            problems, ns = check_album(folder, remove=not torrent)  # a torrent's files are seeded as they are
+            problems, quality = check_album(folder, remove=not torrent)  # a torrent's files are seeded as they are
             if problems:
                 if torrent:
                     os.makedirs(os.path.dirname(os.path.join(music, x["target"])), exist_ok=True)
@@ -935,10 +947,10 @@ def run_job(d):
                     discard(folder)
                 if job["source"] == "Soulseek":
                     reject(x["user"], x["files"], problems[0])
-                skipped.append(f"{os.path.basename(x['target'])} ({problems[0]}"
-                               + (f"; its files are left in {os.path.join(music, x['target'])}, not uploaded" if torrent else "") + ")")
+                attend(x, f"not added, {problems[0]}" + (f" (its files stay in {a.music}, not uploaded)" if torrent else ""))
                 continue
-            notes += ns
+            if quality == QUALITY_DOUBT:
+                attend(x, quality)
             plan[x["target"]] = x["target"]
         fixed = check_tags(d, list(plan), job["tag"] and bool(plan))
         signal.signal(signal.SIGTERM, signal.SIG_IGN)  # adding to the library is not stopped halfway
@@ -960,12 +972,14 @@ def run_job(d):
             shutil.rmtree(incoming, ignore_errors=True)
             os.remove(incoming + ".resume")
             filling()
-        say(("done" + (", not added: " + ", ".join(skipped) if skipped else "") if plan else
-             "error, not added: " + ", ".join(skipped)) + "".join(f"; {n}" for n in notes))
+        if attention:
+            say(("done, but " if plan else "error: ") + "; ".join(attention))
+        else:
+            say("done: in the library" + (f", {quality}" if quality else ""))
     except Exception as e:
         traceback.print_exc()
         clean_partial(d, music)
-        say(f"error: {e} (log: {d}/log)")
+        say(f"error: {os.path.basename(e.cmd[0])} failed" if isinstance(e, subprocess.CalledProcessError) else f"error: {e}")
 
 
 def serve(port):
@@ -1158,7 +1172,7 @@ def seed(d, info, incoming, albums, fixed):
 def upload(plan):
     say("uploading to the bucket\n")
     subprocess.run([os.path.join(tools, "sync-music.sh"), "--", *plan.values()], check=True)
-    say("publishing the catalog\n")
+    say("adding to the library\n")
     # without encoding the light copies of the whole library, which takes hours
     subprocess.run([os.path.join(tools, "publish-catalog.sh")], check=True, env={**os.environ, "LITE": "0"})
     # the mount keeps its directory listings a year (see rclone-b2music.service)

@@ -334,7 +334,7 @@ def jobs():
             try:
                 os.kill(pid, 0)
             except ProcessLookupError:
-                status = f"stopped: the download was interrupted, its unfinished files are removed (log: {d}log)"
+                status = "stopped: it was interrupted, its unfinished files are removed"
                 clean_partial(d, job.get("music", ""))
                 with open(os.path.join(d, "status"), "w", encoding="utf-8") as f:
                     f.write(status)
