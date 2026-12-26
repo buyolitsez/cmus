@@ -239,10 +239,14 @@ def status(_=""):
 
     keys, rows = [], []
     for d, source, targets, st in jobs():  # running and of the last hour
-        if st.startswith(("done", "error", "stopped")):
-            st += "  ·  a searches again, D hides" if job_query(d) else "  ·  D hides"
+        if st.startswith("done:"):
+            st = f"✓ {st}"
+        elif st.startswith(("done", "error", "stopped")):
+            st = f"{'!' if st.startswith('done') else '✗'} {st}" + ("  ·  a searches again" if job_query(d) else "")
         elif question(d):
-            st += "  ·  a shows it"
+            st = f"? {st}  ·  a shows what"
+        else:
+            st = f"… {st}"
         keys.append(f"job:{d}")  # the album without the genre, where from, then the status as free text
         rows.append([", ".join(t.split("/", 1)[-1] for t in targets), source, st])
     for h, t in sorted(torrents.items(), key=lambda x: x[1]["name"].casefold()):
