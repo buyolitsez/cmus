@@ -13,8 +13,11 @@ folder has a CD ripper's log. The first time it asks for the Soulseek account an
 ~/.config/cmus-b2/slskd.env. A downloaded FLAC album that looks made from an MP3 (the spectrum
 cut sharply as MP3 encoders do) is not added; the status says why, and for the albums added
 what the check found (auCDtect too if installed) and the site in their tags.
-Tags with a broken encoding (Cyrillic shown as "Ïðèâåò" or "РџСЂРёРІРµС‚") are not changed without asking: the download
-waits, view 9 says so, a there shows what would change to what, and you fix them or keep them as they are.
+Before the upload it looks for tags that would be wrong in the library: a broken encoding (Cyrillic shown as "Ïðèâåò" or
+"РџСЂРёРІРµС‚"), an artist spelled another way than in the library or in the other albums ("Beach Boys, The"), a year, format
+or label in an album's name, an album whose files name it differently, missing tags. Nothing is changed without asking: the
+download waits, view 9 says so, a there shows what would change to what, and you fix them, open the albums in Picard
+(it runs on the computer that downloads) or keep them as they are.
 Shows the torrent's folders and files (or the albums found and their tracks) as a tree to mark what to download, asks
 Claude where each one goes in the music folder (next to the artist's albums if
 the artist is there, otherwise a new path in the same genre/artist/album
@@ -22,7 +25,7 @@ layout); you answer in words or with paths until you accept. Albums from YouTube
 Music and Soulseek then download and get added in the background, shown in the
 Torrents view of cmus (9), while you search for more or close the window (what to do with Picard and
 the local copy is asked before). A torrent goes the same way: only the marked files download in the
-background, then are tagged in MusicBrainz Picard if asked, uploaded with sync-music.sh, the catalog is
+background, then are opened in MusicBrainz Picard if asked, uploaded with sync-music.sh, the catalog is
 republished, the cmus library refreshed and the torrent handed to cmus-b2-seed, which seeds
 it from the bucket; an album that fails the check stays in the music folder, not uploaded. YouTube Music tracks are its best stream without a
 re-encode (Opus about 130 kbit/s without Premium), tagged, with cover.jpg. The local copy is removed, kept (cmus plays it as
@@ -58,13 +61,14 @@ import urllib.error
 import urllib.parse
 import uuid
 import urllib.request
+from collections import Counter
 
 import anthropic
 import libtorrent as lt
 
-from cmus_b2 import BANDS, JOBS, REMOTE, analyze, answer_question, aucdtect, aucdtect_exe, aucdtect_verdict, broken_tags, \
-    clean_partial, cmus, colors, fix_tags, in_library, jobs, load_env, lossy_cut, option, pick, picard, question, refresh, \
-    size, typed
+from cmus_b2 import BANDS, JOBS, REMOTE, analyze, answer_question, aucdtect, aucdtect_exe, aucdtect_verdict, clean_partial, \
+    cmus, colors, fix_tags, in_library, jobs, load_env, lossy_cut, option, pick, picard, question, refresh, size, summary, \
+    tags_of, typed, wrong_tags
 
 AUDIO_EXT = {".flac", ".mp3", ".m4a", ".ogg", ".opus", ".wav", ".ape", ".wv", ".aac"}
 COVER_EXT = {".jpg", ".jpeg", ".png"}
@@ -81,7 +85,7 @@ p.add_argument("--remote", default=REMOTE, help="rclone path of the bucket")
 p.add_argument("--tools", default="~/projects/b2-player/tools", help="sync-music.sh and publish-catalog.sh")
 p.add_argument("--search", nargs=2, metavar=("WHERE", "QUERY"), help="search at once: Soulseek or YouTube Music")
 p.add_argument("--job", help=argparse.SUPPRESS)  # a background download started by the window
-p.add_argument("--review", metavar="JOB", help="show the broken tags a background download asks about and answer")
+p.add_argument("--review", metavar="JOB", help="show the wrong tags a background download asks about and answer")
 p.add_argument("--serve", type=int, metavar="PORT", help="answer the Soulseek search of B2 Player on the phone")
 a = p.parse_args()
 music = os.path.expanduser(a.music)
@@ -785,50 +789,80 @@ def check_album(folder, remove=True):
     return problems, [f"{os.path.basename(folder)}: {', '.join(notes)}"] if notes else []
 
 
-def fix_encoding(d, targets):
-    """Finds tags with a broken encoding in the downloaded albums and waits for the answer whether to fix them (review,
-    or B2 Player). Returns whether it changed the files. Up to here the download can still be stopped."""
-    broken = [{"album": t, **x} for t in targets for x in broken_tags(os.path.join(d, "albums", t))]
-    if not broken:
-        return False
-    with open(os.path.join(d, "encoding.json.tmp"), "w", encoding="utf-8") as f:
-        json.dump(broken, f, ensure_ascii=False)
-    os.replace(os.path.join(d, "encoding.json.tmp"), os.path.join(d, "encoding.json"))
-    n = sum(x["files"] for x in broken)
-    say(f"broken encoding in {n} {'tag' if n == 1 else 'tags'}, fix it?")
-    text = f"Broken encoding in {', '.join(os.path.basename(t) for t in dict.fromkeys(x['album'] for x in broken))}"
-    cmus("-C", f"echo {text}: a in view 9 shows it")
-    if shutil.which("notify-send"):
-        subprocess.run(["notify-send", "-a", "cmus", text, f"{broken[0]['old']} → {broken[0]['new']}\nView 9 of cmus, a: fix it or leave it"])
-    while question(d):
-        time.sleep(1)
-    with open(os.path.join(d, "answer")) as f:
-        fix = f.read() == "fix"
-    if fix:
-        say("fixing the tags")
-        for t in targets:
-            fix_tags(os.path.join(d, "albums", t), [x for x in broken if x["album"] == t])
-    return fix
+def check_tags(d, targets, tag):
+    """Looks for tags of the downloaded albums that would be wrong in the library (wrong_tags) and waits for the answer
+    (review, or B2 Player): fix them, open the albums in Picard, after which it looks again, or keep them. tag opens
+    Picard at once. Returns whether it changed the files. Up to here the download can still be stopped."""
+    folders = {t: os.path.join(d, "albums", t) for t in targets}
+
+    def stamps():
+        paths = [os.path.join(root, n) for f in folders.values() for root, _, names in os.walk(f) for n in names]
+        return {p: (os.stat(p).st_size, os.stat(p).st_mtime_ns) for p in paths}
+
+    with gzip.open(os.path.join(cache, "catalog.json.gz"), "rt", encoding="utf-8") as f:
+        library = Counter(al["artist"] for al in json.load(f)["albums"])
+    start, answer = stamps(), "picard" if tag else None
+    while answer != "keep":
+        problems = []
+        if answer == "picard":
+            say("Picard is open on the computer: save the tags (Ctrl+S) and close it to go on")
+            before = stamps()
+            if not picard(list(folders.values())):
+                problems.append("Picard did not open or crashed")
+            if gone := len(before.keys() - stamps().keys()):
+                problems.append(f"Picard renamed or moved files ({gone}): turn that off in its options and put them back")
+        wrong, notes = wrong_tags([(t, os.path.dirname(path), {k: v for k, (_, v) in tags.items()})
+                                   for t, folder in folders.items() for path, _, tags in tags_of(folder)], library)
+        notes = problems + notes
+        n = len(summary(wrong)) + len(notes)
+        if not n:
+            break
+        with open(os.path.join(d, "tags.json.tmp"), "w", encoding="utf-8") as f:
+            json.dump([wrong, notes], f, ensure_ascii=False)
+        os.replace(os.path.join(d, "tags.json.tmp"), os.path.join(d, "tags.json"))
+        if os.path.exists(os.path.join(d, "answer")):  # to the question before
+            os.remove(os.path.join(d, "answer"))
+        say("1 tag looks wrong, fix it?" if n == 1 else f"{n} tags look wrong, fix them?")
+        text = "Wrong tags in " + (os.path.basename(targets[0]) if len(targets) == 1 else f"{len(targets)} downloaded albums")
+        cmus("-C", f"echo {text}: a in view 9 shows them")
+        if shutil.which("notify-send"):
+            first = f"{wrong[0]['old'] or 'none'} → {wrong[0]['new']}" if wrong else notes[0]
+            subprocess.run(["notify-send", "-a", "cmus", text, f"{first}\nView 9 of cmus, a: fix them, open Picard or keep them"])
+        while question(d):
+            time.sleep(1)
+        with open(os.path.join(d, "answer")) as f:
+            answer = f.read()
+        if answer == "fix":
+            say("fixing the tags")
+            for t, folder in folders.items():
+                fix_tags(folder, [x for x in wrong if x["album"] == t])
+            break
+    return stamps() != start
 
 
 def review(d):
-    """--review: what fix_encoding of the download found, old -> new, and the answer."""
-    broken = question(d)
-    if not broken:
+    """--review: what check_tags of the download found, old -> new, and the answer."""
+    asked = question(d)
+    if not asked:
         ask("Already answered. Enter to close")
         return
+    wrong, notes = asked
     album = None
-    for x in broken:
+    for x in summary(wrong):
         if x["album"] != album:
             album = x["album"]
             print(f"\n{album}")
-        print(f"  {x['tag']}: {x['old']}\n    -> {x['new']}" + (f"  ({x['files']} files)" if x["files"] > 1 else ""))
+        print(f"  {x['tag']}: {x['old'] or '(none)'}\n    -> {x['new']}" + (f"  ({x['files']} files)" if x["files"] > 1 else ""))
+    if notes:
+        print("\nOnly Picard can fix:\n  " + "\n  ".join(notes) if wrong else "\n" + "\n".join(notes))
     with open(os.path.join(d, "job.json"), encoding="utf-8") as f:
         if json.load(f)["source"] == "Torrent":
             print("\nThe torrent does not seed the files that are changed.")
-    reply = ask("\nThe tags look broken. Enter: fix them, k: keep them as they are, q: decide later: ").lower()
-    if reply in ("", "k"):
-        answer_question(d, not reply)
+    answers = {"p": "picard", "k": "keep", **({"": "fix"} if wrong else {})}
+    reply = ask("\n" + ("Enter: fix them as shown, " if wrong else "") + "p: open Picard (on the screen of this computer), "
+                "k: keep them as they are, q: decide later: ").lower()
+    if reply in answers:
+        answer_question(d, answers[reply])
 
 
 def discard(folder):
@@ -906,7 +940,7 @@ def run_job(d):
                 continue
             notes += ns
             plan[x["target"]] = x["target"]
-        fixed = fix_encoding(d, plan)
+        fixed = check_tags(d, list(plan), job["tag"] and bool(plan))
         signal.signal(signal.SIGTERM, signal.SIG_IGN)  # adding to the library is not stopped halfway
         open(os.path.join(d, "adding"), "w").close()
         job_made.clear()  # the albums stay from here, as they did before
@@ -918,7 +952,7 @@ def run_job(d):
                 for target in plan:
                     os.makedirs(os.path.dirname(os.path.join(music, target)), exist_ok=True)
                     shutil.move(os.path.join(d, "albums", target), os.path.join(music, target))
-                upload(plan, job["tag"])
+                upload(plan)
             if torrent:
                 seed(d, torrent, incoming, [x for x in job["albums"] if x["target"] in plan], fixed)
             remove_local(plan, job["local_copy"])
@@ -945,9 +979,11 @@ def serve(port):
       POST /plan {torrent, picks}          -> the same for the picked files of the torrent (their indices)
       POST /plan {plan, feedback}          -> the plan again, changed as asked in words
       POST /start {plan}                   -> {}: downloads and adds the albums in the background, as the window does
-      GET /jobs                            -> {jobs: [{id, source, albums, status, broken}]}, the downloads of the last hour;
-                                              broken: [{album, tag, old, new, files}] if it asks whether to fix these tags
-      POST /answer {job, fix}              -> {}: fixes the tags or leaves them, and the download goes on
+      GET /jobs                            -> {jobs: [{id, source, albums, status, broken, notes}]}, the downloads of the
+                                              last hour; if it asks about wrong tags, broken: [{album, tag, old, new, files}]
+                                              and notes: ["..."] on those without a better value
+      POST /answer {job, answer}           -> {}: fix, picard (opens it here) or keep, and the download goes on; an older
+                                              app sends fix: true or false
     """
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -969,13 +1005,14 @@ def serve(port):
 
     def answer(path, body):
         if path == "/jobs":
-            return {"jobs": [{"id": os.path.basename(d.rstrip("/")), "source": s, "albums": t, "status": st, "broken": question(d)}
+            return {"jobs": [{"id": os.path.basename(d.rstrip("/")), "source": s, "albums": t, "status": st,
+                              **dict(zip(("broken", "notes"), (summary(q[0]), q[1]) if (q := question(d)) else ()))}
                              for d, s, t, st in jobs()]}
         if path == "/answer":
             d = next((d for d, *_ in jobs() if os.path.basename(d.rstrip("/")) == body["job"] and question(d)), None)
             if not d:
                 raise ValueError("Already answered")
-            answer_question(d, body["fix"])
+            answer_question(d, body.get("answer") or ("fix" if body["fix"] else "keep"))
             return {}
         if path == "/search":
             if not os.path.exists(SLSKD_ENV):
@@ -1118,11 +1155,7 @@ def seed(d, info, incoming, albums, fixed):
     os.remove(incoming + ".map")
 
 
-def upload(plan, tag=None):
-    """tag: open Picard first; None asks."""
-    if tag if tag is not None else shutil.which("picard") and ask("Tag with Picard before uploading? [y/N] ").lower() == "y":
-        say("Picard is open: save the tags (Ctrl+S) and close it to go on\n")
-        picard([os.path.join(music, t) for t in plan.values()])
+def upload(plan):
     say("uploading to the bucket\n")
     subprocess.run([os.path.join(tools, "sync-music.sh"), "--", *plan.values()], check=True)
     say("publishing the catalog\n")

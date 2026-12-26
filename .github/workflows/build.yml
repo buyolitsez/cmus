@@ -17,6 +17,7 @@ jobs:
           python3 tests/phone_service.py
           python3 tests/slskd_filter.py
           python3 tests/broken_encoding.py
+          python3 tests/wrong_tags.py
   build:
     name: Build
     strategy:

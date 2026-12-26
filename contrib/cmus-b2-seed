@@ -5,7 +5,7 @@
   cmus-b2-seed status                 # lines for the Torrents view of cmus (view 9), the downloads of cmus-b2-add first
   cmus-b2-seed new [job:FOLDER]       # cmus-b2-add in a new window ($CMUS_B2_TERMINAL, footclient -N),
                                       # on a download searching again for what it was found by, or showing
-                                      # the broken tags it asks about
+                                      # the wrong tags it asks about
   cmus-b2-seed args [job:FOLDER]      # the arguments new gives cmus-b2-add there, for a window on another computer
   cmus-b2-seed toggle HASH            # seeding on or off
   cmus-b2-seed remove HASH            # forget the torrent (the music stays)
