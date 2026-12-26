@@ -269,8 +269,13 @@ def picard(paths):
     if sys.platform != "darwin" and not {"DISPLAY", "WAYLAND_DISPLAY"} & env.keys():
         session = subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True, text=True).stdout
         env.update(x.split("=", 1) for x in session.splitlines() if x.startswith(("DISPLAY=", "WAYLAND_DISPLAY=", "XAUTHORITY=")))
-    return subprocess.run(["picard", "--stand-alone-instance", *paths], env=env, stdout=subprocess.DEVNULL,
-                          stderr=subprocess.DEVNULL).returncode == 0
+    # Picard opens its arguments one by one and waits for MusicBrainz after each, so it gets one folder of links:
+    # it follows them and shows and saves the files at their own paths
+    with tempfile.TemporaryDirectory() as links:
+        for i, path in enumerate(paths):
+            os.symlink(os.path.abspath(path), os.path.join(links, str(i)))
+        return subprocess.run(["picard", "--stand-alone-instance", links], env=env, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL).returncode == 0
 
 
 def load_env():
