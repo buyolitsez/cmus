@@ -55,7 +55,7 @@ TO = os.path.join(OUT, "now-playing-to")
 FROM = os.path.join(OUT, "now-playing-from")
 # the time of the last file sent here that was acted on
 HANDLED = os.path.join(OUT, "now-playing-handled")
-# there while resume() starts a track and seeks: the play cmus reports before the seek is not written
+# there while resume() starts a track: the play cmus reports before its queue is there is not written
 RESUMING = os.path.join(OUT, "now-playing-resuming")
 # there while the watcher pauses cmus for the device that took over: that pause is not written over its play
 QUIET = os.path.join(OUT, "now-playing-quiet")
@@ -387,7 +387,7 @@ def hook(args):
     except FileNotFoundError:
         pass
     quiet = status != "playing" and take(QUIET) is not None
-    # still seeking: the right spot is written once the seek is done
+    # resume() is at it, and writes that itself
     resuming = status == "playing" and os.path.exists(RESUMING) and time.time() - os.path.getmtime(RESUMING) < 30
     # A track chosen on a paused or stopped cmus is reported first as paused or stopped while it opens, then as playing:
     # the paused track is kept, so its play is not taken for play on the paused one, which went on with another device.
@@ -401,7 +401,8 @@ def hook(args):
         return
     # Play on the track cmus stood paused on, not a newly chosen one: the session goes on where it played last,
     # however long ago; one still playing on another device stops there.
-    if status == "playing" and prev_pid == pid and prev_status in ("paused", "stopped") and prev_file == file:
+    # Mostly remote_now_play() of cmus did that before anything was heard; this is for a play before its status line knew.
+    if status == "playing" and not resuming and prev_pid == pid and prev_status in ("paused", "stopped") and prev_file == file:
         h = fetch()
         # one sent here to play was played on by the watcher already
         if h and h.get("device") != DEVICE and (h.get("to") != DEVICE or h.get("action") == "queue") and \
@@ -673,16 +674,16 @@ def resume(h, skip_finished=False, frm=None):
     open(RESUMING, "w").close()
     try:
         cmus("-c", "-q")
-        cmus("-C", f"player-play {filename}")
+        # at the spot at once: a seek after it let the start of the track be heard
+        cmus("-C", f"player-play -p {int(position)} {filename}")
         # first of all, as a skip before the queue is there goes to some other track
         fill_queue(h.get("queue") or [h["track"]], q, tracks)
-        # over the rclone mount the file takes a moment to open, and a seek before that is lost
+        # over the rclone mount the file takes a moment to open, and the other device plays on until this one does
         for _ in range(100):
             q = query()
             if q.get("status") == "playing" and q.get("file") == filename:
                 break
             time.sleep(0.1)
-        cmus("-C", f"seek {int(position)}")
         # Written at once, not after the hooks cmus started meanwhile (each reads the catalog, seconds in all):
         # the device that played stops as soon as this one plays.
         try:
@@ -715,8 +716,16 @@ if __name__ == "__main__":
         if sys.argv[1:2] == ["--resume"]:
             if resume(fetch()):
                 sys.exit(1)
-            # the play cmus told the hook of came before the seek
+            # the play cmus told the hook of came before the queue was there
             hook(["status", "playing"])
+            sys.exit()
+        # play in cmus while its status line shows another device (remote_now_play())
+        if sys.argv[1:2] == ["--play"]:
+            h = fetch()
+            if h and h["device"] != DEVICE and resume(h, skip_finished=True, frm=h["device"] if h.get("playing") else None) == 0:
+                hook(["status", "playing"])
+            else:
+                cmus("-C", "player-pause")
             sys.exit()
         hook(sys.argv[1:])
     except Exception as e:

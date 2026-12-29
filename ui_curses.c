@@ -1382,6 +1382,20 @@ static bool remote_now_active(void)
 	return remote_now_text && player_info.status != PLAYER_STATUS_PLAYING;
 }
 
+/*
+ * Play while another device is shown: cmus-b2-now goes on with that session, and plays the paused track if it can't.
+ * The track is not played meanwhile, as it would be heard from its own spot first.
+ */
+bool remote_now_play(void)
+{
+	const char * const argv[] = { "cmus-b2-now", "--play", NULL };
+
+	if (!remote_now_active() || spawn((char **)argv, NULL, 0))
+		return false;
+	set_remote_now(0, 0, 0, NULL);
+	return true;
+}
+
 static int remote_now_position(void)
 {
 	int pos = remote_now_pos + (remote_now_playing ? (int)(time(NULL) - remote_now_since) : 0);

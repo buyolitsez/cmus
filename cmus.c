@@ -133,7 +133,7 @@ void cmus_prev_album(void)
 		player_set_file(info);
 }
 
-void cmus_play_file(const char *filename)
+void cmus_play_file(const char *filename, double pos)
 {
 	struct track_info *ti;
 	struct tree_track *lt;
@@ -153,7 +153,7 @@ void cmus_play_file(const char *filename)
 		ti = lib_set_track(lt);
 		play_library = 1;
 	}
-	player_play_file(ti);
+	player_play_file(ti, pos);
 }
 
 enum file_type cmus_detect_ft(const char *name, char **ret)

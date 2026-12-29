@@ -1450,9 +1450,24 @@ static void cmd_p_pause_playback(char *arg)
 
 static void cmd_p_play(char *arg)
 {
+	int flag = parse_flags((const char **)&arg, "p");
+	double pos = 0;
+
+	if (flag == -1)
+		return;
+	if (flag == 'p') {
+		if (arg)
+			pos = strtod(arg, &arg);
+		while (arg && *arg == ' ')
+			arg++;
+		if (!arg || !*arg) {
+			error_msg("expecting -p SECONDS FILE");
+			return;
+		}
+	}
 	if (arg) {
 		char *tmp = expand_filename(arg);
-		cmus_play_file(tmp);
+		cmus_play_file(tmp, pos);
 		free(tmp);
 	} else {
 		player_play();
@@ -1720,7 +1735,7 @@ static void cmd_win_activate(char *arg)
 		if (cur_view == 2)
 			play_library = 0;
 
-		player_play_file(info);
+		player_play_file(info, 0);
 	}
 }
 
@@ -2715,7 +2730,7 @@ struct command commands[] = {
 	{ "player-next-album",     cmd_p_next_album,     0, 0,  NULL,                 0, 0          },
 	{ "player-pause",          cmd_p_pause,          0, 0,  NULL,                 0, 0          },
 	{ "player-pause-playback", cmd_p_pause_playback, 0, 0,  NULL,                 0, 0          },
-	{ "player-play",           cmd_p_play,           0, 1,  expand_playable,      0, 0          },
+	{ "player-play",           cmd_p_play,           0, -1, expand_playable,      0, 0          },
 	{ "player-prev",           cmd_p_prev,           0, 0,  NULL,                 0, 0          },
 	{ "player-prev-album",     cmd_p_prev_album,     0, 0,  NULL,                 0, 0          },
 	{ "player-stop",           cmd_p_stop,           0, 0,  NULL,                 0, 0          },

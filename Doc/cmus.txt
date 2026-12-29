@@ -563,9 +563,12 @@ player-pause (*c*)
 player-pause-playback
 	Pauses if currently playing.
 
-player-play [filename] (*x*)
+player-play [[-p <seconds>] filename] (*x*)
 	Plays the given track, or, if none is specified, [re]plays the current
 	track from the beginning.
+
+	@li -p <seconds>
+	start at this position
 
 player-prev (*z*)
 	Skips to the previous track.

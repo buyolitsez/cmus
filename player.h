@@ -79,8 +79,8 @@ void player_exit(void);
 /* set current file */
 void player_set_file(struct track_info *ti);
 
-/* set current file and start playing */
-void player_play_file(struct track_info *ti);
+/* set current file and start playing it at pos seconds */
+void player_play_file(struct track_info *ti, double pos);
 
 /* update track info */
 void player_file_changed(struct track_info *ti);
