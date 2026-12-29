@@ -413,7 +413,7 @@ void browser_enter(void)
 		browser_cd(e->name);
 	} else {
 		if (e->type == BROWSER_ENTRY_PLLINE) {
-			cmus_play_file(e->name);
+			cmus_play_file(e->name, 0);
 		} else {
 			char *filename;
 
@@ -421,7 +421,7 @@ void browser_enter(void)
 			if (cmus_is_playlist(filename)) {
 				browser_cd_playlist(filename);
 			} else {
-				cmus_play_file(filename);
+				cmus_play_file(filename, 0);
 			}
 			free(filename);
 		}

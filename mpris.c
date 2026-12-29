@@ -193,7 +193,7 @@ static int mpris_play_file(sd_bus_message *m, void *_userdata,
 {
 	const char *path = NULL;
 	CK(sd_bus_message_read_basic(m, 's', &path));
-	cmus_play_file(path);
+	cmus_play_file(path, 0);
 	return sd_bus_reply_method_return(m, "");
 }
 

@@ -1133,7 +1133,7 @@ out:
 	player_unlock();
 }
 
-static void do_play_file(struct track_info *ti)
+static void do_play_file(struct track_info *ti, double pos)
 {
 	player_lock();
 	_producer_set_file(ti);
@@ -1152,6 +1152,17 @@ static void do_play_file(struct track_info *ti)
 	}
 
 	/* PS_PLAYING */
+	if (pos > 0) {
+		/* before the output gets anything, so the start of the track is not heard */
+		int rc;
+
+		pos = fmax(fmin(pos, ip_duration(ip) - 5.0), 0.0);
+		rc = ip_seek(ip, pos);
+		if (rc) {
+			player_ip_error(rc, "seeking in file %s", ip_get_filename(ip));
+			pos = 0;
+		}
+	}
 	if (consumer_status == CS_STOPPED) {
 		_consumer_play();
 		if (consumer_status == CS_STOPPED)
@@ -1159,6 +1170,10 @@ static void do_play_file(struct track_info *ti)
 	} else {
 		op_drop();
 		change_sf(1);
+	}
+	if (producer_status == PS_PLAYING) {
+		consumer_pos = pos * buffer_second_size();
+		scale_pos = consumer_pos;
 	}
 out:
 	_player_status_changed();
@@ -1317,7 +1332,7 @@ static void *cmd_loop(void *arg)
 			do_set_file(c->ti);
 			break;
 		case CMD_PLAY_FILE:
-			do_play_file(c->ti);
+			do_play_file(c->ti, c->offset);
 			break;
 		case CMD_SEEK:
 			do_seek(c->offset, c->relative, c->start_playing);
@@ -1337,11 +1352,15 @@ void player_stop(void)
 
 void player_play(void)
 {
+	if (remote_now_play())
+		return;
 	add_cmd(CMD_PLAY, NULL, 0, 0, 0);
 }
 
 void player_pause(void)
 {
+	if (remote_now_play())
+		return;
 	add_cmd(CMD_PAUSE, NULL, 0, 0, 0);
 }
 
@@ -1355,9 +1374,9 @@ void player_set_file(struct track_info *ti)
 	add_cmd(CMD_SET_FILE, ti, 0, 0, 0);
 }
 
-void player_play_file(struct track_info *ti)
+void player_play_file(struct track_info *ti, double pos)
 {
-	add_cmd(CMD_PLAY_FILE, ti, 0, 0, 0);
+	add_cmd(CMD_PLAY_FILE, ti, pos, 0, 0);
 }
 
 void player_seek(double offset, int relative, int start_playing)
