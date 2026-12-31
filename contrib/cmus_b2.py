@@ -107,6 +107,26 @@ def b2_sha1(name):
                 raise
 
 
+# CMUS_B2_DEVICE: both computers on one machine, in the handoff tests of b2-player
+DEVICE = os.environ.get("CMUS_B2_DEVICE") or ("mac" if sys.platform == "darwin" else "arch")
+# where the server for signals between the players is, {"url", "topic", "token"}: kept by cmus-b2-now --watch from state/signal.json
+SIGNAL = os.path.join(OUT, "signal.json")
+
+
+def signal_request(path, data=None):
+    with open(SIGNAL) as f:
+        s = json.load(f)
+    return urllib.request.Request(f"{s['url']}/{s['topic']}{path}", data, {"Authorization": f"Bearer {s['token']}"})
+
+
+def tell(**message):
+    """Tells the other players at once: file="state/..." was written, or stop="phone", which stops as this computer plays."""
+    try:
+        urllib.request.urlopen(signal_request("", json.dumps({"by": DEVICE, **message}).encode()), timeout=3).close()
+    except (OSError, ValueError):
+        pass  # no server: they look in the bucket from time to time
+
+
 def b2_write(name, data, timeout=3):
     """Writes a file with the kept sign-in and upload URL and returns its file id, None without a sign-in.
     A refused upload URL (expired, or the pod busy) is asked for anew."""
@@ -124,7 +144,9 @@ def b2_write(name, data, timeout=3):
                 "Authorization": token, "X-Bz-File-Name": urllib.parse.quote(name),
                 "Content-Type": "b2/x-auto", "X-Bz-Content-Sha1": hashlib.sha1(data).hexdigest()})
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return json.load(resp)["fileId"]
+                file_id = json.load(resp)["fileId"]
+            tell(file=name)
+            return file_id
         except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as e:
             if isinstance(e, urllib.error.HTTPError) and e.code not in (401, 408, 500, 503):
                 raise
@@ -159,6 +181,7 @@ def edit(name, change, remote=REMOTE):
         if new is None or new == data:
             return data
         subprocess.run(["rclone", "rcat", f"{remote}/{name}"], input=new, check=True)
+        tell(file=name)
         return new
     data, read = got
     there = data

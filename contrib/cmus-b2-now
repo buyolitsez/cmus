@@ -28,14 +28,17 @@ so nothing goes quiet. While this computer plays, the phone's play, pause, skips
 """
 import fcntl
 import hashlib
+import http.client
 import json
 import os
 import subprocess
 import sys
 import threading
 import time
+import urllib.request
 
-from cmus_b2 import OUT, REMOTE as BUCKET, b2_delete_version, b2_read, b2_sha1, b2_write, catalog_tracks, cmus, edit, key_of, query
+from cmus_b2 import (DEVICE, OUT, REMOTE as BUCKET, SIGNAL, b2_delete_version, b2_read, b2_sha1, b2_write, catalog_tracks, cmus, edit,
+                     key_of, query, signal_request, tell)
 
 NOW = "state/now-playing.json"
 REMOTE = f"{BUCKET}/{NOW}"
@@ -62,8 +65,6 @@ QUIET = os.path.join(OUT, "now-playing-quiet")
 # the session cmus plays: when it was started, its name and what it can be built from again (see SavedQueue in the app)
 SESSION = os.path.join(OUT, "now-playing-session.json")
 QUEUE_MAX, PAST_MAX = 200, 100  # as in the app
-# CMUS_B2_DEVICE: both computers on one machine, in the handoff tests of b2-player
-DEVICE = os.environ.get("CMUS_B2_DEVICE") or ("mac" if sys.platform == "darwin" else "arch")
 
 
 # the file id of the now-playing.json written last from here, removed once a newer one is up
@@ -275,6 +276,7 @@ def write(past, queue, position, playing, to=None, frm=None):
     except (OSError, ValueError):
         pass
     subprocess.run(["rclone", "rcat", REMOTE], input=text, check=True)
+    tell(file=NOW)
     # the bucket keeps every version: only the newest one is worth keeping
     d, name = REMOTE.rsplit("/", 1)
     stem, ext = os.path.splitext(name)
@@ -425,6 +427,7 @@ def hook(args):
                     save_session({"session": int(time.time() * 1000), "name": al.get("title", ""), "source": "album:" + al["id"]})
                     if old and old.get("playing") and old["device"] != DEVICE and not frm:
                         frm = old["device"]
+                        tell(stop=frm)
                         with open(FROM, "w") as f:
                             f.write(f"{frm}\n{file}")
             # a button pressed on the phone just now is not written over: the watcher acts on it, and that is written
@@ -478,21 +481,68 @@ def watch_catalog():
                 time.sleep(60)
 
 
+class Signals(threading.Thread):
+    """What the other players say, see tell() in cmus_b2.py: news is set when now-playing.json may have changed, stop when
+    another device plays now. Not connected, the watcher reads the file every 2 s."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.news, self.stop, self.connected = threading.Event(), threading.Event(), False
+
+    def run(self):
+        while True:
+            try:
+                data = (b2_read("state/signal.json") or [None])[0]
+                if data:
+                    with open(os.open(SIGNAL, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
+                        f.write(data)
+                    # the server says something every 55 s
+                    with urllib.request.urlopen(signal_request("/json"), timeout=75) as lines:
+                        for line in lines:
+                            self.heard(json.loads(line))
+            except (OSError, ValueError, http.client.HTTPException):
+                pass
+            self.connected = False
+            time.sleep(30)
+
+    def heard(self, event):
+        if event["event"] == "open":
+            self.connected = True
+            self.news.set()
+        elif event["event"] == "message":
+            m = json.loads(event["message"])
+            if m.get("stop") == DEVICE:
+                self.stop.set()
+            if m.get("stop") == DEVICE or m.get("file") == NOW:
+                self.news.set()
+
+
 def watch():
     """While cmus runs. Not playing: what the phone plays, in the status line. The position moves on in cmus
-    itself; the file is read again as the track ends there, and every 2 s for a pause, a skip or a queue sent here.
-    Playing: every 2 s, for the phone playing on from here, which pauses cmus, its buttons and edits of the queue
-    acting here, or a seek."""
+    itself; the file is read again when another player says it changed, for a pause, a skip or a queue sent here.
+    Playing: likewise, for the phone playing on from here, which pauses cmus, its buttons and edits of the queue
+    acting here; and every 2 s a look for a seek here."""
     lock = open(os.path.join(OUT, "now-playing-watch.lock"), "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         return 0  # one watcher is enough
     threading.Thread(target=watch_catalog, daemon=True).start()
+    signals = Signals()
+    signals.start()
+    h = None
     tracks, ids, catalog_mtime, shown = {}, {}, None, None
     while (status := (q := query()).get("status")):
         asked = time.time()
-        h = fetch()
+        if signals.stop.is_set():
+            signals.stop.clear()
+            if status == "playing":
+                open(QUIET, "w").close()
+                cmus("-C", "player-pause-playback")
+                continue
+        if signals.news.is_set() or not signals.connected or not h:
+            signals.news.clear()
+            h = fetch()
         mtime = os.path.getmtime(os.path.join(OUT, "catalog.json.gz"))
         if mtime != catalog_mtime:
             catalog = list(catalog_tracks())
@@ -526,11 +576,10 @@ def watch():
                     tid == h["track"] and abs(float(q["position"]) - h["position_ms"] / 1000 - (asked - h["time"] / 1000)) > 5:
                 hook(["status", "playing"])
             shown = 0  # the line cmus still keeps, or its clearing, is sent again on a pause
-            time.sleep(2)
+            signals.news.wait(2)
             continue
         line, key = None, None
         # The session, paused or playing on another device, however old: play here goes on with it.
-        # Every 2 s however long nothing changed, so a play sent here from the phone starts at once.
         wait = 2
         if h and h.get("device") != DEVICE:
             at = remote_at(h, tracks)
@@ -545,7 +594,7 @@ def watch():
         if key != shown:
             cmus("-C", f"remote-now {line}" if line else "remote-now")
             shown = key
-        time.sleep(wait)
+        signals.news.wait(wait)
     return 0
 
 
@@ -588,6 +637,7 @@ def send_to(name):
         text = json.dumps(data, indent=1, ensure_ascii=False).encode()
         if not upload(text):
             subprocess.run(["rclone", "rcat", REMOTE], input=text, check=True)
+            tell(file=NOW)
     if to == "phone":
         cmus("-C", "echo Continues on the phone once the app is open")
         return 0
@@ -685,6 +735,7 @@ def resume(h, skip_finished=False, frm=None):
             return 0  # it does not open: the other device plays on
         # Not before: the hook drops it as long as cmus, still opening the file, does not say that it plays.
         if frm:
+            threading.Thread(target=tell, kwargs={"stop": frm}).start()
             with open(FROM, "w") as f:
                 f.write(f"{frm}\n{filename}")
         # Written at once, not after the hooks cmus started meanwhile (each reads the catalog, seconds in all):
