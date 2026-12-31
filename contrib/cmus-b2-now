@@ -667,9 +667,6 @@ def resume(h, skip_finished=False, frm=None):
     save_session({"session": h.get("session") or h["time"], "name": h.get("name", ""), "source": h.get("source", ""),
                   "shuffle": h.get("shuffle", False)})
     filename = file_of(key, bucket)
-    if frm:
-        with open(FROM, "w") as f:
-            f.write(f"{frm}\n{filename}")
     position = position_now(h, t["duration"])
     open(RESUMING, "w").close()
     try:
@@ -684,6 +681,12 @@ def resume(h, skip_finished=False, frm=None):
             if q.get("status") == "playing" and q.get("file") == filename:
                 break
             time.sleep(0.1)
+        else:
+            return 0  # it does not open: the other device plays on
+        # Not before: the hook drops it as long as cmus, still opening the file, does not say that it plays.
+        if frm:
+            with open(FROM, "w") as f:
+                f.write(f"{frm}\n{filename}")
         # Written at once, not after the hooks cmus started meanwhile (each reads the catalog, seconds in all):
         # the device that played stops as soon as this one plays.
         try:
