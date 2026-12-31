@@ -142,8 +142,10 @@ and Enter have the phone, the Mac or Arch play on: what cmus plays here, or else
 (so Arch can start on the Mac what the phone paused). The phone plays once the app is open, a computer once its cmus
 watcher sees it, and the device that played goes on until the other one does; Play on Mac / Arch in the app's Now Playing menu has cmus there
 play on from the phone's spot, and the phone plays until cmus does. Play on the phone while it shows cmus playing
-pauses cmus once the phone plays (`cmus-b2-now --watch`, started by the hook and by `cmus-b2 --likes`, reads the file
-every 2 s while cmus plays and every 5 s while it does not).
+pauses cmus once the phone plays (`cmus-b2-now --watch`, started by the hook and by `cmus-b2 --likes`).
+
+The players tell each other at once who plays and which file in `state/` they changed, over an ntfy server whose address is in
+`state/signal.json` (see b2-player's README); without it the watcher reads `now-playing.json` every 2 s.
 
 Assistant: `:bind common O shell footclient -N <repo>/contrib/cmus-b2-ask` opens a chat with Claude, the same assistant
 as in the app (b2-player's `core/`): it finds and plays music in this cmus, answers about listening history and changes
