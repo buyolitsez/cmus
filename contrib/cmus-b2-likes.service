@@ -4,4 +4,4 @@ Description=Fetch the likes of the music bucket for cmus
 
 [Service]
 Type=oneshot
-ExecStart=%h/projects/cmus-b2/contrib/cmus-b2 --likes
+ExecStart=%h/projects/cmus-b2/contrib/cmus-b2 --likes --poll

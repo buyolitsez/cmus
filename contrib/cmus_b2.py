@@ -2,6 +2,7 @@
 import base64
 import curses
 import difflib
+import fcntl
 import glob
 import gzip
 import hashlib
@@ -111,6 +112,7 @@ def b2_sha1(name):
 DEVICE = os.environ.get("CMUS_B2_DEVICE") or ("mac" if sys.platform == "darwin" else "arch")
 # where the server for signals between the players is, {"url", "topic", "token"}: kept by cmus-b2-now --watch from state/signal.json
 SIGNAL = os.path.join(OUT, "signal.json")
+CONNECTED = os.path.join(OUT, "signals.lock")  # locked by the watcher while it hears the others there
 
 
 def signal_request(path, data=None):
@@ -121,13 +123,30 @@ def signal_request(path, data=None):
 
 def tell(**message):
     """Tells the other players at once: file="state/..." was written, or stop="phone", which stops as this computer plays."""
+    for again in (True, False):
+        try:
+            urllib.request.urlopen(signal_request("", json.dumps({"by": DEVICE, **message}).encode()), timeout=3).close()
+            return
+        except (FileNotFoundError, ValueError):
+            return  # no server: they look in the bucket from time to time
+        except OSError:
+            if again:
+                time.sleep(1)
+
+
+def connected():
+    """Whether the watcher here is told what changes, so that nobody needs to look in the bucket for it."""
     try:
-        urllib.request.urlopen(signal_request("", json.dumps({"by": DEVICE, **message}).encode()), timeout=3).close()
-    except (OSError, ValueError):
-        pass  # no server: they look in the bucket from time to time
+        with open(CONNECTED) as f:
+            fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except FileNotFoundError:
+        pass
+    return False
 
 
-def b2_write(name, data, timeout=3):
+def b2_write(name, data, timeout=3, say=True):
     """Writes a file with the kept sign-in and upload URL and returns its file id, None without a sign-in.
     A refused upload URL (expired, or the pod busy) is asked for anew."""
     for attempt in range(3):
@@ -145,7 +164,8 @@ def b2_write(name, data, timeout=3):
                 "Content-Type": "b2/x-auto", "X-Bz-Content-Sha1": hashlib.sha1(data).hexdigest()})
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 file_id = json.load(resp)["fileId"]
-            tell(file=name)
+            if say:
+                tell(file=name)
             return file_id
         except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as e:
             if isinstance(e, urllib.error.HTTPError) and e.code not in (401, 408, 500, 503):
@@ -168,11 +188,12 @@ def replaced(name, file_id):
     return next(iter(ids[ids.index(file_id) + 1:]), None)
 
 
-def edit(name, change, remote=REMOTE):
+def edit(name, change, remote=REMOTE, say=True):
     """Rewrites a file of the bucket's state/ as change(data) gives it and returns what is there then; data is None when there
     is no file, and so is the result to leave the file alone. The phone and the other computer write these files too, and B2
     has no write on a condition. So the write is followed by a look at the version it replaced: if that is not the one read,
-    another device wrote in between, and the change is made again on what it wrote. remote: another bucket, for a test."""
+    another device wrote in between, and the change is made again on what it wrote. remote: another bucket, for a test.
+    say: False when the other players are not to look yet, as more files that go with this one change."""
     got = b2_read(name, timeout=60) if remote == REMOTE else None
     if not got:
         # a missing file gives empty output; a failed read must not pass for one, or all that was there is lost
@@ -181,7 +202,8 @@ def edit(name, change, remote=REMOTE):
         if new is None or new == data:
             return data
         subprocess.run(["rclone", "rcat", f"{remote}/{name}"], input=new, check=True)
-        tell(file=name)
+        if say:
+            tell(file=name)
         return new
     data, read = got
     there = data
@@ -192,7 +214,7 @@ def edit(name, change, remote=REMOTE):
             new = data
         if new is None or new == there:
             return there
-        there, written = new, b2_write(name, new, 60)
+        there, written = new, b2_write(name, new, 60, say)
         before = replaced(name, written)
         if before == read:
             return there

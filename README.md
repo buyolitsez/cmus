@@ -145,7 +145,8 @@ play on from the phone's spot, and the phone plays until cmus does. Play on the 
 pauses cmus once the phone plays (`cmus-b2-now --watch`, started by the hook and by `cmus-b2 --likes`).
 
 The players tell each other at once who plays and which file in `state/` they changed, over an ntfy server whose address is in
-`state/signal.json` (see b2-player's README); without it the watcher reads `now-playing.json` every 2 s.
+`state/signal.json` (see b2-player's README). The watcher then loads likes, ratings, playlists and a new catalog as soon as another
+player changes them; without the server it reads `now-playing.json` every 2 s and the rest comes as below.
 
 Assistant: `:bind common O shell footclient -N <repo>/contrib/cmus-b2-ask` opens a chat with Claude, the same assistant
 as in the app (b2-player's `core/`): it finds and plays music in this cmus, answers about listening history and changes
@@ -189,9 +190,9 @@ cmus, instead of `:update-cache`, which reads the tags of every file over the mo
 Likes sync both ways with the phone through `state/likes.json`. `:bind common y run cmus-b2-like --like` likes the selected
 tracks, `:bind common Y run cmus-b2-like --unlike` removes the likes (without an option it switches them); the change goes on top of the bucket
 copy, so likes from the phone are kept.
-`contrib/cmus-b2-likes.timer` brings likes from the phone within a minute (`cmus-b2 --likes`, install as written in it).
-A catalog changed by the phone or the other computer is loaded within seconds while cmus runs: `cmus-b2-now --watch` asks
-the bucket for its SHA-1 every 5 s.
+`contrib/cmus-b2-likes.timer` brings likes from the phone within a minute while the watcher is not connected to the server above
+(`cmus-b2 --likes --poll`, install as written in it). A new catalog comes within seconds then too: `cmus-b2-now --watch` asks the bucket
+for its SHA-1 every 5 s.
 
 Album ratings 1-10 come from the listening diary through `state/ratings.json` (see b2-player's `tools/sync-ratings.py`)
 and show as ★ in the `b2` theme. `:bind common * push run cmus-b2-rate ` lets `*`, a number and Enter rate the albums of the selected tracks

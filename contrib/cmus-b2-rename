@@ -21,7 +21,7 @@ import sys
 
 import mutagen
 
-from cmus_b2 import REMOTE, cmus, edit, option, refresh
+from cmus_b2 import REMOTE, cmus, edit, option, refresh, tell
 
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument("paths", nargs="+", help="pairs of an old and a new path under music/")
@@ -205,13 +205,15 @@ def rename_catalog(data):
     return gzip.compress(json.dumps(c, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
 
-edit("catalog.json.gz", rename_catalog, a.remote)
+# the other players look once all is renamed: one with a part of the new names would take the old ones for other tracks
+edit("catalog.json.gz", rename_catalog, a.remote, say=False)
 
 print("Updating the likes, playlists, history, ratings and the queue...")
 # as they are now, not as read before the question: likes and plays came in since
 for name in (*state, "history.tsv"):
-    edit(f"state/{name}", lambda data: rename_state(name, data), a.remote)
+    edit(f"state/{name}", lambda data: rename_state(name, data), a.remote, say=False)
 edit("state/renames.tsv", lambda data: (data or b"") + "".join(f"{o}\t{n}\n" for o, n in pairs).encode("utf-8"), a.remote)
+tell(file="state/now-playing.json")
 
 # the mount keeps its directory listings a year (see rclone-b2music.service)
 for d in {os.path.dirname(x) for pair in pairs for x in pair}:
