@@ -37,10 +37,13 @@ import threading
 import time
 import urllib.request
 
-from cmus_b2 import (DEVICE, OUT, REMOTE as BUCKET, SIGNAL, b2_delete_version, b2_read, b2_sha1, b2_write, catalog_tracks, cmus, edit,
+from cmus_b2 import (CONNECTED, DEVICE, OUT, REMOTE as BUCKET, SIGNAL, b2_delete_version, b2_read, b2_sha1, b2_write, catalog_tracks, cmus, edit,
                      key_of, query, signal_request, tell)
 
 NOW = "state/now-playing.json"
+SYNCED = ("catalog.json.gz", "state/likes.json", "state/ratings.json", "state/playlists.json", "state/deleted.tsv",
+          "state/renames.tsv")  # what cmus-b2 --likes reads; the renames are told of for all files at once
+HERE = os.path.dirname(os.path.realpath(__file__))
 REMOTE = f"{BUCKET}/{NOW}"
 SESSIONS_MAX = 50  # as in the app
 STATE = os.path.join(OUT, "now-playing-status")
@@ -462,32 +465,66 @@ def remote_at(h, tracks):
     return None
 
 
-def watch_catalog():
-    """Has cmus-b2 load a new catalog within seconds, whether the other computer or the phone wrote it."""
+def new_catalog():
+    """Whether the bucket has another catalog than the library here."""
+    sha1 = b2_sha1("catalog.json.gz")
+    with open(os.path.join(OUT, "catalog.json.gz"), "rb") as f:
+        fetched = sha1 == hashlib.sha1(f.read()).hexdigest()
+        st = os.fstat(f.fileno())
+    # the catalog in the library, as cmus-b2 notes it: the Mac's wrapper fetches a new one without loading it
+    with open(os.path.join(OUT, "library-catalog")) as f:
+        loaded = f.readline().strip() == str((st.st_size, st.st_mtime_ns))
+    return sha1 and not (fetched and loaded)
+
+
+def playlists_here():
+    """The playlists of cmus as they are now."""
+    cmus("-C", "pl-save")
+    folder = os.path.join(os.environ.get("CMUS_HOME") or os.path.expanduser("~/.config/cmus"), "playlists")
+    texts = {}
+    for name in os.listdir(folder) if os.path.isdir(folder) else []:
+        with open(os.path.join(folder, name), "rb") as f:
+            texts[name] = f.read()
+    return texts
+
+
+def sync_library(signals):
+    """Has cmus-b2 load the catalog, likes, ratings and playlists once another player says it changed them, and sends the
+    playlists edited here within a minute. Not connected, only a new catalog, asked for every 5 s: the rest comes with
+    cmus-b2-likes.timer."""
+    sent = None
     while True:
-        time.sleep(5)
         try:
-            sha1 = b2_sha1("catalog.json.gz")
-            with open(os.path.join(OUT, "catalog.json.gz"), "rb") as f:
-                fetched = sha1 == hashlib.sha1(f.read()).hexdigest()
-                st = os.fstat(f.fileno())
-            # the catalog in the library, as cmus-b2 notes it: the Mac's wrapper fetches a new one without loading it
-            with open(os.path.join(OUT, "library-catalog")) as f:
-                loaded = f.readline().strip() == str((st.st_size, st.st_mtime_ns))
+            if signals.connected:
+                changed, here = signals.changed.wait(60), playlists_here()
+                if changed:
+                    time.sleep(1)  # a rename or a deletion changes several files
+                    signals.changed.clear()
+                    run = ["cmus-b2", "--likes"]
+                elif here != sent:
+                    run = ["cmus-b2-playlists"]
+                else:
+                    continue
+                sent = here
+            else:
+                time.sleep(5)
+                if not new_catalog():
+                    continue
+                run = ["cmus-b2", "--likes"]
         except OSError:  # no network: asked again
             continue
-        if sha1 and not (fetched and loaded):
-            if subprocess.run([os.path.join(os.path.dirname(os.path.realpath(__file__)), "cmus-b2"), "--likes"]).returncode:
-                time.sleep(60)
+        if subprocess.run([os.path.join(HERE, run[0]), *run[1:]]).returncode:
+            time.sleep(60)
+            signals.changed.set()
 
 
 class Signals(threading.Thread):
-    """What the other players say, see tell() in cmus_b2.py: news is set when now-playing.json may have changed, stop when
-    another device plays now. Not connected, the watcher reads the file every 2 s."""
+    """What the other players say, see tell() in cmus_b2.py: news is set when now-playing.json may have changed, changed when
+    one of SYNCED may have, stop when another device plays now. Not connected, the watcher reads now-playing.json every 2 s."""
 
     def __init__(self):
         super().__init__(daemon=True)
-        self.news, self.stop, self.connected = threading.Event(), threading.Event(), False
+        self.news, self.changed, self.stop, self.connected = threading.Event(), threading.Event(), threading.Event(), False
 
     def run(self):
         while True:
@@ -497,7 +534,8 @@ class Signals(threading.Thread):
                     with open(os.open(SIGNAL, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
                         f.write(data)
                     # the server says something every 55 s
-                    with urllib.request.urlopen(signal_request("/json"), timeout=75) as lines:
+                    with urllib.request.urlopen(signal_request("/json"), timeout=75) as lines, open(CONNECTED, "w") as lock:
+                        fcntl.flock(lock, fcntl.LOCK_EX)
                         for line in lines:
                             self.heard(json.loads(line))
             except (OSError, ValueError, http.client.HTTPException):
@@ -509,12 +547,16 @@ class Signals(threading.Thread):
         if event["event"] == "open":
             self.connected = True
             self.news.set()
+            self.changed.set()
         elif event["event"] == "message":
             m = json.loads(event["message"])
             if m.get("stop") == DEVICE:
                 self.stop.set()
             if m.get("stop") == DEVICE or m.get("file") == NOW:
                 self.news.set()
+            # the scripts here load what they changed themselves
+            if m.get("file") in SYNCED and m.get("by") != DEVICE:
+                self.changed.set()
 
 
 def watch():
@@ -527,9 +569,9 @@ def watch():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         return 0  # one watcher is enough
-    threading.Thread(target=watch_catalog, daemon=True).start()
     signals = Signals()
     signals.start()
+    threading.Thread(target=sync_library, args=(signals,), daemon=True).start()
     h = None
     tracks, ids, catalog_mtime, shown = {}, {}, None, None
     while (status := (q := query()).get("status")):
